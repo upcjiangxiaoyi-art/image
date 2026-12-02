@@ -296,3 +296,29 @@ test('图生图：开着智能重试时，去掉 response_format 不占那一次
   await assert.rejects(generate(run.core, { settings: { enableSmartRetry: true }, references: reference }));
   assert.equal(run.calls.length, 2);
 });
+
+/* 2.12.0 生成步骤：核心在「请求发出去」「线路回话了（收到响应头）」这两个时刻各说一声。 */
+test('生成步骤：每发一次请求说一声 request，线路回了成功的响应头说一声 response；被拒的那次不算回话', async () => {
+  let run = setup(async () => ok());
+  let stages = [];
+  await generate(run.core, { onStage: name => stages.push(name) });
+  assert.deepEqual(stages, ['request', 'response']);
+
+  /* 带参考图、线路不认 response_format：发两次，只有第二次算回话。 */
+  run = setup(async (url, options) => (options.body.get('response_format') ? rejectFormat() : ok()));
+  stages = [];
+  await generate(run.core, { references: reference, onStage: name => stages.push(name) });
+  assert.deepEqual(stages, ['request', 'request', 'response']);
+
+  /* 连不上、上游报错：没有 response。 */
+  run = setup(async () => { throw new TypeError('Load failed'); });
+  stages = [];
+  await assert.rejects(generate(run.core, { onStage: name => stages.push(name) }));
+  assert.deepEqual(stages, ['request']);
+  run = setup(async () => json(502, { error: { message: 'bad gateway' } }));
+  stages = [];
+  await assert.rejects(generate(run.core, { onStage: name => stages.push(name) }));
+  assert.deepEqual(stages, ['request']);
+  /* 回调不会混进真正发出去的请求里。 */
+  assert.equal('onResponse' in run.calls[0].options, false);
+});

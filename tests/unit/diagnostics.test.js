@@ -155,3 +155,24 @@ test('只列最近 8 次；报错太长截到 400 字并写明原来多长；时
   assert.match(reason, /…（共 802 字）$/);
   assert.match(text, /时间：2026-11-18 02:33:22（UTC-3:30）/);
 });
+
+test('2.12.0 诊断信息里每次生成多一行「步骤」：每一步花了多久、断在哪一步；老记录没有就不写', () => {
+  const base = { requestMode: 'manual', provider: 'openai', presetNameSnapshot: '港', createdAt: '2026-11-18T06:00:00.000Z' };
+  const text = buildDiagnostics(fixture({
+    lineMemory: [],
+    attempts: [
+      { ...base, status: 'failed', completedAt: '2026-11-18T06:03:04.000Z', errorCode: 'DIRECT_FETCH_BLOCKED', errorMessage: '下载不了', stage: 'download', stageLog: [['prepare', 0], ['wait', 400], ['receive', 122_000], ['download', 124_000]] },
+      { ...base, status: 'succeeded', completedAt: '2026-11-18T06:01:05.000Z', stage: 'done', stageLog: [['prepare', 0], ['wait', 1_000], ['receive', 61_000], ['save', 63_000]] },
+      { ...base, status: 'failed', completedAt: '2026-11-18T06:00:34.000Z', errorMessage: '上游 502', stage: 'wait', stageLog: [['prepare', 0], ['wait', 200]] },
+      { ...base, status: 'failed', completedAt: '2026-11-18T06:00:34.000Z', errorMessage: '老记录' },
+      { ...base, status: 'generating', stage: 'wait', stageLog: [['prepare', 0], ['wait', 300]] },
+    ],
+  }));
+  const lines = text.split('\n').filter(line => line.startsWith('   步骤：'));
+  assert.deepEqual(lines, [
+    '   步骤：发请求 0 秒 → 等线路 2 分 02 秒 → 收图 2 秒 → 下载 1 分 00 秒（断在这一步）',
+    '   步骤：发请求 1 秒 → 等线路 1 分 00 秒 → 收图 2 秒 → 存酒馆 2 秒',
+    '   步骤：发请求 0 秒 → 等线路 34 秒（断在这一步）',
+    '   步骤：发请求 0 秒 → 等线路（还在这一步）',
+  ]);
+});

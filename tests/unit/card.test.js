@@ -1532,3 +1532,82 @@ test('2.11.0 失败的卡片上也有「备用」，跟在「预设」后面；�
     assert.equal(card.root.querySelector('.stia-card__backup'), null);
   }
 });
+
+test('2.12.0 正在画的卡片上有四步条：发请求、等线路、收图、存酒馆，标出走到哪一步并说明；失败的卡片写明断在哪一步、这一步等了多久', async t => {
+  const { JSDOM } = await import('jsdom');
+  const dom = new JSDOM('<!doctype html><html><body></body></html>');
+  const previous = { document: globalThis.document, window: globalThis.window };
+  globalThis.document = dom.window.document;
+  globalThis.window = dom.window;
+  t.after(() => {
+    globalThis.document = previous.document;
+    globalThis.window = previous.window;
+    dom.window.close();
+  });
+  const active = (stage, stageLog) => ({ attemptId: 'g1', status: stage === 'save' ? 'saving' : stage === 'download' ? 'downloading' : 'generating', requestMode: 'manual', provider: 'openai', model: 'm', createdAt: new Date().toISOString(), stage, stageLog });
+  let state = { tag: {}, attempts: [active('prepare', [['prepare', 0]])], results: [] };
+  const card = createCard({
+    tag: { tagId: 'tag-1', prompt: 'a cat' },
+    api: { fileUrl: id => `/user/images/${id}.png` },
+    getState: () => state,
+    onGenerate() {},
+    onOpenGallery() {},
+    onCancel() {},
+  });
+  const show = attempt => { state = { tag: {}, attempts: [attempt], results: [] }; card.render(); };
+  const steps = () => [...card.root.querySelectorAll('.stia-card__step')].map(node => [
+    node.textContent,
+    node.classList.contains('is-done') ? 'done' : node.classList.contains('is-current') ? 'current' : 'todo',
+  ]);
+  const hint = () => card.root.querySelector('.stia-card__step-hint')?.textContent || '';
+  card.render();
+
+  assert.deepEqual(steps(), [['发请求', 'current'], ['等线路', 'todo'], ['收图', 'todo'], ['存酒馆', 'todo']]);
+  assert.match(hint(), /正在准备请求/);
+  const list = card.root.querySelector('.stia-card__steps');
+  assert.equal(list.tagName, 'OL');
+  assert.equal(list.getAttribute('aria-label'), '生成步骤');
+  assert.equal(card.root.querySelector('.stia-card__step.is-current').getAttribute('aria-current'), 'step');
+
+  show(active('wait', [['prepare', 0], ['wait', 300]]));
+  assert.deepEqual(steps(), [['发请求', 'done'], ['等线路', 'current'], ['收图', 'todo'], ['存酒馆', 'todo']]);
+  assert.match(hint(), /在等线路回话/);
+  assert.match(hint(), /排队还是在画，这边看不到/, '照实说：这一步里面看不到');
+  assert.deepEqual(blankIcons(card.root), [], '走完的那几步打的勾画得出来');
+
+  show(active('receive', [['prepare', 0], ['wait', 300], ['receive', 60_000]]));
+  assert.deepEqual(steps().map(([, mark]) => mark), ['done', 'done', 'current', 'todo']);
+  assert.match(hint(), /线路回话了，正在接收图片/);
+  show(active('download', [['prepare', 0], ['wait', 300], ['receive', 60_000], ['download', 61_000]]));
+  assert.deepEqual(steps().map(([, mark]) => mark), ['done', 'done', 'current', 'todo'], '下载链接也算「收图」');
+  assert.match(hint(), /线路给的是图片链接，正在下载/);
+  show(active('save', [['prepare', 0], ['wait', 300], ['receive', 60_000], ['save', 62_000]]));
+  assert.deepEqual(steps().map(([, mark]) => mark), ['done', 'done', 'done', 'current']);
+  assert.match(hint(), /正在存进酒馆/);
+
+  /* 没有步骤记录的（增强模式、刚点下去那一瞬间、自动排队中）：不显示步骤条。 */
+  show({ attemptId: 'g2', status: 'generating', provider: 'openai', createdAt: new Date().toISOString() });
+  assert.equal(card.root.querySelector('.stia-card__steps'), null);
+  show({ attemptId: 'auto:tag-1', status: 'queued', requestMode: 'auto', stage: 'prepare', stageLog: [['prepare', 0]] });
+  assert.equal(card.root.querySelector('.stia-card__steps'), null);
+
+  /* 失败：写明断在哪一步、这一步等了多久。 */
+  const failed = (stage, stageLog, seconds, extra = {}) => ({
+    attemptId: 'f1', status: 'failed', provider: 'openai', errorMessage: '出错了', stage, stageLog,
+    createdAt: '2026-12-02T08:00:00.000Z', completedAt: new Date(Date.parse('2026-12-02T08:00:00.000Z') + seconds * 1000).toISOString(), ...extra,
+  });
+  const broken = () => card.root.querySelector('.stia-card__broken')?.textContent || '';
+  show(failed('wait', [['prepare', 0], ['wait', 1_000]], 35));
+  assert.equal(broken(), '断在第 2 步「等线路」，这一步等了 34 秒');
+  assert.equal(card.root.querySelector('.stia-card__steps'), null, '失败的卡片上不放步骤条，只说断在哪');
+  show(failed('prepare', [['prepare', 0]], 2));
+  assert.equal(broken(), '断在第 1 步「发请求」，这一步等了 2 秒');
+  show(failed('download', [['prepare', 0], ['wait', 500], ['receive', 120_000], ['download', 122_000]], 182));
+  assert.equal(broken(), '断在第 3 步「收图」，这一步等了 1 分 00 秒');
+  /* 图没存进酒馆的那种卡片上也有。 */
+  show(failed('download', [['prepare', 0], ['wait', 500], ['receive', 120_000], ['download', 122_000]], 182, { remoteImages: ['https://img.cdn.example/a.png'] }));
+  assert.equal(broken(), '断在第 3 步「收图」，这一步等了 1 分 00 秒');
+  /* 老记录没有步骤：不写。 */
+  show({ attemptId: 'f2', status: 'failed', provider: 'openai', errorMessage: '出错了' });
+  assert.equal(card.root.querySelector('.stia-card__broken'), null);
+});

@@ -113,6 +113,11 @@
   to { transform: rotate(360deg); }
 }
 
+@keyframes stia-ripple {
+  from { opacity: .45; transform: scale(1); }
+  to { opacity: 0; transform: scale(2.1); }
+}
+
 /* 「正在画」那条光带：只动 transform，交给合成器，不用每一帧重画。 */
 @keyframes stia-sweep {
   to { transform: translateX(100%); }
@@ -1139,6 +1144,108 @@
   transform: translateX(-100%);
   animation: stia-sweep 1.8s ease-in-out infinite;
   will-change: transform;
+}
+
+/* 正在画时的四步条：发请求 → 等线路 → 收图 → 存酒馆。走完的打勾，正在走的亮着。 */
+.stia-card__progress {
+  display: grid;
+  gap: 6px;
+}
+
+.stia-card__steps {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+}
+
+.stia-card__step {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 5px;
+  color: var(--stia-muted);
+  white-space: nowrap;
+}
+
+/* 两步之间的连线：前一步走完了就亮起来。 */
+.stia-card__step + .stia-card__step::before {
+  content: "";
+  width: 14px;
+  height: 1.5px;
+  margin-right: 1px;
+  background: var(--stia-line);
+  border-radius: 1px;
+}
+
+.stia-card__step.is-done + .stia-card__step::before {
+  background: color-mix(in srgb, var(--stia-accent) 55%, transparent);
+}
+
+.stia-card__step-mark {
+  box-sizing: border-box;
+  display: grid;
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  place-items: center;
+  border: 1.5px solid var(--stia-line);
+  border-radius: 50%;
+}
+
+.stia-card__step.is-done {
+  color: var(--stia-secondary);
+}
+
+.stia-card__step.is-done .stia-card__step-mark {
+  color: var(--stia-accent-text);
+  background: var(--stia-accent-muted);
+  border-color: transparent;
+}
+
+.stia-card__step-mark > .stia-icon {
+  width: 10px;
+  height: 10px;
+  stroke-width: 2.6;
+}
+
+.stia-card__step.is-current {
+  color: var(--stia-text);
+  font-weight: 600;
+}
+
+.stia-card__step.is-current .stia-card__step-mark {
+  position: relative;
+  background: var(--stia-accent);
+  border-color: transparent;
+}
+
+/* 正在走的那一步外面一圈慢慢散开：只动 transform 和 opacity。 */
+.stia-card__step.is-current .stia-card__step-mark::after {
+  content: "";
+  position: absolute;
+  inset: -1.5px;
+  border-radius: 50%;
+  background: var(--stia-accent);
+  animation: stia-ripple 1.8s ease-out infinite;
+}
+
+.stia-card__step-hint {
+  margin: 0;
+  color: var(--stia-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+/* 失败的卡片上：断在第几步、这一步等了多久。 */
+.stia-card__broken {
+  margin: 0;
+  color: var(--stia-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums !important;
 }
 
 .stia-card__media {
@@ -2550,6 +2657,12 @@
 
 .stia-card .stia-card__info-item {
   border-radius: 10px !important;
+}
+
+.stia-card :is(ol, ul, li) {
+  margin: 0 !important;
+  padding: 0 !important;
+  list-style: none !important;
 }
 
 .stia-card :is(dl, dt, dd) {

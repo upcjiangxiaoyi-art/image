@@ -309,9 +309,12 @@ export function createOpenAiImagesCore({
     const abort = () => controller.abort(externalSignal.reason);
     if (externalSignal?.aborted) abort();
     else externalSignal?.addEventListener('abort', abort, { once: true });
+    /* onResponse：收到成功的响应头那一刻叫一声（正文还没读）。不是请求的一部分，不发出去。 */
+    const { onResponse, ...init } = options;
     try {
-      const response = await fetchImpl(url, { ...options, signal: controller.signal, redirect: 'error' });
+      const response = await fetchImpl(url, { ...init, signal: controller.signal, redirect: 'error' });
       if (!response.ok) throw mapStatus(response.status, (await response.text()).slice(0, 1000));
+      onResponse?.(response.status);
       /* 成功的响应直接按 JSON 读：b64_json 时正文就是整张图，别先把它当字符串留在手里再 parse 出第二份。 */
       try {
         return await response.json();
@@ -529,6 +532,9 @@ export function createOpenAiImagesCore({
     signal,
     onCompatibilityRetry,
     onAsyncJob,
+    /* 生成步骤：每发一次请求叫 onStage('request')，线路回了成功的响应头叫 onStage('response')。
+       这两个时刻之间线路是在排队还是在画，浏览器看不到。 */
+    onStage,
     references = [],
   }) {
     if (!preset.baseUrl) throw fail('PRESET_NOT_CONFIGURED');
@@ -546,15 +552,20 @@ export function createOpenAiImagesCore({
     const body = withReferences
       ? buildEditFields({ preset, prompt: prompt.trim(), parameters })
       : buildRequestBody({ preset, prompt: prompt.trim(), parameters });
+    const onResponse = () => onStage?.('response');
     /* multipart 不自己写 Content-Type，边界由浏览器填。 */
-    const request = payloadBody => fetchJson(endpoint, withReferences
-      ? { method: 'POST', headers: authorization(apiKey), body: buildEditForm(payloadBody, references), signal }
-      : {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...authorization(apiKey) },
-        body: JSON.stringify(payloadBody),
-        signal,
-      }, preset.timeoutMs);
+    const request = payloadBody => {
+      onStage?.('request');
+      return fetchJson(endpoint, withReferences
+        ? { method: 'POST', headers: authorization(apiKey), body: buildEditForm(payloadBody, references), signal, onResponse }
+        : {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...authorization(apiKey) },
+          body: JSON.stringify(payloadBody),
+          signal,
+          onResponse,
+        }, preset.timeoutMs);
+    };
     /* 线路点名说不认某个参数（上游在画之前就拒了，不花钱）：去掉重发。两种，各最多一次：
        - 智能重试（看开关）：报错里点了名的那些参数一起去掉。
        - 图生图里的 response_format（不看开关，也不占智能重试那一次）：这是画笺照预设加上的要求，

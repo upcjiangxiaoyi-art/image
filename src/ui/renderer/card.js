@@ -2,6 +2,7 @@ import { makeImageSaveable, openImageViewer } from '../media/image-viewer.js';
 import { createCopyRow } from '../media/copy-text.js';
 import { icon } from '../icons.js';
 import { fallbackAdvice } from '../pages/error-dialog/error-dialog.js';
+import { STAGE_HINTS, STAGE_STEPS, brokenStage } from '../state/stages.js';
 
 const ACTIVE_STATUSES = new Set(['queued', 'generating', 'downloading', 'saving']);
 
@@ -183,6 +184,46 @@ function infoList(info) {
     list.append(item);
   }
   return list;
+}
+
+/* 正在画时的四步条：发请求 → 等线路 → 收图 → 存酒馆。走完的打勾，正在走的亮着，下面一句说明。
+   没有步骤记录的（增强模式、刚点下去那一瞬间）返回 null。 */
+function stageSteps(attempt) {
+  const current = STAGE_STEPS.findIndex(step => step.stages.includes(attempt?.stage));
+  if (current < 0) return null;
+  const wrap = document.createElement('div');
+  wrap.className = 'stia-card__progress';
+  const list = document.createElement('ol');
+  list.className = 'stia-card__steps';
+  list.setAttribute('aria-label', '生成步骤');
+  STAGE_STEPS.forEach((step, index) => {
+    const item = document.createElement('li');
+    item.className = `stia-card__step${index < current ? ' is-done' : index === current ? ' is-current' : ''}`;
+    if (index === current) item.setAttribute('aria-current', 'step');
+    const mark = document.createElement('span');
+    mark.className = 'stia-card__step-mark';
+    mark.setAttribute('aria-hidden', 'true');
+    if (index < current) mark.append(icon('check'));
+    const label = document.createElement('span');
+    label.textContent = step.label;
+    item.append(mark, label);
+    list.append(item);
+  });
+  const hint = document.createElement('p');
+  hint.className = 'stia-card__step-hint';
+  hint.textContent = STAGE_HINTS[attempt.stage] || '';
+  wrap.append(list, hint);
+  return wrap;
+}
+
+/* 失败的卡片上那一行：断在第几步、这一步等了多久。没有步骤记录的老失败不写。 */
+function brokenLine(attempt) {
+  const broken = brokenStage(attempt);
+  if (!broken) return null;
+  const line = document.createElement('p');
+  line.className = 'stia-card__broken';
+  line.textContent = `断在第 ${broken.step} 步「${broken.label}」${broken.ms === null ? '' : `，这一步等了 ${formatDuration(broken.ms)}`}`;
+  return line;
 }
 
 function statusHeading(iconName, title, subtitle, tone = '') {
@@ -757,7 +798,7 @@ export function createCard({
     if (chooserStale) chooser = null;
     const signature = JSON.stringify([
       attempt?.attemptId, attempt?.status, attempt?.requestMode, attempt?.statusMessage,
-      attempt?.model, attempt?.provider, attempt?.errorMessage, attempt?.remoteImages, size,
+      attempt?.model, attempt?.provider, attempt?.errorMessage, attempt?.remoteImages, attempt?.stage, size,
       shown?.resultId, shown?.provider, src, available.map(result => result.resultId), shownIndex,
       Boolean(state.tag?.resultIds?.length), actualPrompt, actualNegativePrompt, canAdjust, ratioLabel,
       running.map(item => item.attemptId),
@@ -798,6 +839,8 @@ export function createCard({
       body.append(heading);
       if (!isAutoQueue) {
         heading.append(timer(elapsedSince(attempt)));
+        const progress = stageSteps(attempt);
+        if (progress) body.append(progress);
         const shimmer = document.createElement('div');
         shimmer.className = 'stia-card__shimmer';
         body.append(shimmer);
@@ -987,6 +1030,8 @@ export function createCard({
           'is-danger',
         ));
       }
+      const broken = brokenLine(attempt);
+      if (broken) body.append(broken);
       actions.append(button(remote.length ? '重新画一张' : '重试', remote.length ? '' : 'stia-button--danger-soft', () => {
         void Promise.resolve(onGenerate(tag, 'manual')).catch(() => {});
       }, 'refresh'));

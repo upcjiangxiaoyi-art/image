@@ -4,6 +4,7 @@
    不写进去的：API Key / Token、提示词、参考图、中转地址里主机名以外的部分（路径、查询串、账号密码）。
    报错原文照录（已经过脱敏），排查靠的就是它；所以设置页上能先看一眼再贴。 */
 import { describeStorage } from './storage-status.js';
+import { stageDurations } from '../../state/stages.js';
 
 export const DIAGNOSTIC_ATTEMPTS = 8;
 const MAX_ERROR_LENGTH = 400;
@@ -151,6 +152,15 @@ function attemptLines(attempt, index, offsetMinutes) {
       : `   回退：重试时去掉了 ${names}`);
   }
   if (attempt.statusMessage) lines.push(`   状态：${oneLine(attempt.statusMessage)}`);
+  /* 每一步花了多久、断在哪一步：看得出是连不上、线路画太久，还是图回来以后下载、保存出的事。 */
+  const steps = stageDurations(attempt);
+  if (steps.length) {
+    const failed = ['failed', 'interrupted', 'cancelled'].includes(attempt.status);
+    lines.push(`   步骤：${steps.map(step => {
+      if (step.ms === null) return `${step.label}（还在这一步）`;
+      return `${step.label} ${seconds(step.ms)}${step.last && failed ? '（断在这一步）' : ''}`;
+    }).join(' → ')}`);
+  }
   return lines;
 }
 

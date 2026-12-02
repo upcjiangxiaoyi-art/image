@@ -856,11 +856,12 @@ export function createDirectApiClient({
     return { image: clean, byteLength: Math.floor((clean.length * 3) / 4) - padding, type: detectImageType(head) };
   }
 
-  async function saveSource(source, input, attempt, signal, inline = '') {
+  async function saveSource(source, input, attempt, signal, inline = '', enter = () => {}) {
     let payload;
     if (source.sourceType === 'base64') {
       payload = inspectBase64Image(source.value);
     } else {
+      enter('download');
       const bytes = await bytesFromSource(source, signal, inline);
       payload = { image: '', bytes, byteLength: bytes.byteLength, type: detectImageType(bytes) };
     }
@@ -870,6 +871,7 @@ export function createDirectApiClient({
     const { type, byteLength } = payload;
     if (!type) throw new DirectError('UPSTREAM_RESPONSE_INVALID', '仅支持 PNG、JPEG、WebP');
     const resultId = uuid();
+    enter('save');
     const uploaded = await requestSt('/api/images/upload', {
       image: payload.image || bytesToBase64(payload.bytes),
       format: type.extension,
@@ -1437,6 +1439,20 @@ export function createDirectApiClient({
        persist=false 只改内存：进度更新不必每步落盘。 */
     const persist = options => attemptStore.put(slimAttempt(attempt, tagPrompt), options);
 
+    /* 生成步骤：走到哪一步（attempt.stage）、每一步是开始后第几毫秒进的（attempt.stageLog），每进一步报给卡片。
+       prepare 准备请求、读参考图 → wait 请求发出去了、等线路回话（排队和画图都在这一步，浏览器看不到里面）
+       → receive 线路回话了、正在接收 → download 线路给的是链接、正在下载 → save 存进酒馆 → done。
+       失败时 stage 停在断掉的那一步，卡片和诊断信息照这个说。 */
+    const startedMs = nowMs();
+    attempt.stage = 'prepare';
+    attempt.stageLog = [['prepare', 0]];
+    const enter = stage => {
+      if (attempt.stage === stage) return;
+      attempt.stage = stage;
+      attempt.stageLog.push([stage, Math.max(0, nowMs() - startedMs)]);
+      input.onProgress?.(clone(attempt));
+    };
+
     const controller = new AbortController();
     controllers.set(attempt.attemptId, controller);
     /* 发上游请求前把记录写进独立文件（防重复，这一次当拍就写），但不等它、写失败也不拦着出图：
@@ -1456,7 +1472,9 @@ export function createDirectApiClient({
     /* 上游回来的图（链接或 base64）。放在 try 外面：存的时候出了错，收尾要看它是不是链接。 */
     let sources = null;
     try {
+      input.onProgress?.(clone(attempt));
       if (provider === 'novelai') {
+        enter('wait');
         const generated = await generateNovelAiImages({
           config: { ...novelAi, negativePrompt: attempt.negativePromptSnapshot },
           apiKey,
@@ -1482,6 +1500,7 @@ export function createDirectApiClient({
           settings: namespace.settings,
           signal: controller.signal,
           references: loadedReferences,
+          onStage: name => enter(name === 'response' ? 'receive' : 'wait'),
           onCompatibilityRetry: async retry => {
             /* 线路点名拒了的参数当场记下（不等重试画成）：拒绝本身就是证据。一次只重试一回，
                一条线路同时不认两个参数时，第一张会失败，但第二张起就不再带第一个，很快就顺了。 */
@@ -1498,6 +1517,8 @@ export function createDirectApiClient({
           /* 中转把生图做成异步任务：卡片上说一声，正在每隔几秒问它画完没有。 */
           onAsyncJob: async job => {
             attempt.statusMessage = `中转站在后台排队画（异步任务${job.id ? ` ${String(job.id).slice(0, 16)}` : ''}），每隔几秒问一次画完没有…`;
+            /* 刚才那次回话只是一张任务单，图还没画：回到「等线路」。 */
+            enter('wait');
             await persist({ persist: false });
             input.onProgress?.(clone(attempt));
           },
@@ -1517,7 +1538,7 @@ export function createDirectApiClient({
             : '';
       for (const source of sources) {
         if (controller.signal.aborted) throw controller.signal.reason || new Error('cancelled');
-        saved.push(await saveSource(source, input, attempt, controller.signal, inline));
+        saved.push(await saveSource(source, input, attempt, controller.signal, inline, enter));
       }
 
       attempt.status = 'saving';
@@ -1542,6 +1563,7 @@ export function createDirectApiClient({
       });
       await enforceResultCap(tagStore, input.tagId, written, new Set(saved.map(result => result.resultId)));
       attempt.status = 'succeeded';
+      attempt.stage = 'done';
       attempt.resultIds = saved.map(result => result.resultId);
       attempt.completedAt = now();
       /* 先改内存再写记录：卡片重绘读到的是「已完成」。聊天不用保存——楼里只有引用，没变。
@@ -2416,6 +2438,8 @@ export function createDirectApiClient({
           errorCode: attempt.errorCode || null,
           errorMessage: scrub(attempt.errorMessage),
           statusMessage: scrub(attempt.statusMessage),
+          stage: attempt.stage || '',
+          stageLog: Array.isArray(attempt.stageLog) ? attempt.stageLog.map(([name, ms]) => [name, ms]) : null,
           compatibilityRetry: attempt.compatibilityRetry
             ? {
               remembered: attempt.compatibilityRetry.remembered === true,

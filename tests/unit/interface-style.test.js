@@ -142,3 +142,17 @@ test('2.10.0 卡片细节：信息排成一排小标签；正在画的占位里�
   assert.match(styles.rule('.stia-card__image').get('transition'), /^opacity /);
   assert.equal(styles.rule(':is(.stia-button, .stia-icon-button):active:not(:disabled)').get('transform'), 'scale(.97)');
 });
+
+test('2.12.0 四步条的样式：走完的、正在走的、还没到的各不一样；正在走的那一圈只动 transform 和 opacity；主题管不到这个列表', async () => {
+  const styles = await readStyles();
+  assert.equal(styles.rule('.stia-card__steps').get('display'), 'flex');
+  assert.equal(styles.rule('.stia-card__step').get('color'), 'var(--stia-muted)');
+  assert.equal(styles.rule('.stia-card__step.is-done').get('color'), 'var(--stia-secondary)');
+  assert.equal(styles.rule('.stia-card__step.is-current').get('font-weight'), '600');
+  assert.equal(styles.rule('.stia-card__step.is-current .stia-card__step-mark').get('background'), 'var(--stia-accent)');
+  assert.match(styles.rule('.stia-card__step.is-current .stia-card__step-mark::after').get('animation'), /^stia-ripple /);
+  assert.match(styles.css, /@keyframes stia-ripple \{\s*from \{ opacity: [\d.]+; transform: scale\(1\); \}\s*to \{ opacity: 0; transform: scale\([\d.]+\); \}\s*\}/);
+  const lists = styles.rule('.stia-card :is(ol, ul, li)');
+  assert.equal(lists.get('list-style'), 'none !important');
+  assert.equal(lists.get('padding'), '0 !important');
+});

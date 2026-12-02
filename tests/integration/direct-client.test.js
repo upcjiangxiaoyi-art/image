@@ -2813,3 +2813,59 @@ test('2.9.0 图画好了却没存进酒馆：线路给的链接记在这次生�
   assert.equal(attempt.status, 'succeeded');
   assert.equal('remoteImages' in attempt, false);
 });
+
+/* 2.12.0 生成时走到哪一步记在这次生成上：发请求（prepare）→ 等线路（wait）→ 收图（receive / download）→ 存酒馆（save）。 */
+test('2.12.0 生成步骤：一步步报给卡片，记下每一步是第几毫秒开始的；失败时停在断掉的那一步', async t => {
+  let clock = Date.parse('2026-12-02T08:00:00.000Z');
+  const tick = ms => { clock += ms; };
+  const steps = attempt => attempt.stageLog.map(([name]) => name);
+  const make = async (options = {}) => {
+    const tagId = crypto.randomUUID();
+    const messageUuid = crypto.randomUUID();
+    const message = { is_user: false, mes: '<draw>base64</draw>', extra: { stImageAtelier: leanMetadata(tagId, messageUuid) } };
+    const made = await gatedClient(t, [message], { nowMs: () => clock, ...options });
+    made.release();
+    const seen = [];
+    const draw = () => made.client.generate({ ...generationInput(tagId, messageUuid), onProgress: attempt => seen.push([attempt.stage, attempt.status]) });
+    return { ...made, tagId, seen, draw };
+  };
+
+  /* 线路把图片本身传回来：没有「下载」这一步。 */
+  const inline = await make({ generationReply: () => { tick(120_000); return null; } });
+  let attempt = await inline.draw();
+  assert.equal(attempt.status, 'succeeded');
+  assert.deepEqual(steps(attempt), ['prepare', 'wait', 'receive', 'save']);
+  assert.equal(attempt.stage, 'done');
+  assert.deepEqual(attempt.stageLog[0], ['prepare', 0]);
+  assert.equal(attempt.stageLog.find(([name]) => name === 'receive')[1], 120_000, '等线路等了两分钟');
+  assert.deepEqual(inline.seen.map(([stage]) => stage), ['prepare', 'wait', 'receive', 'save'], '每进一步都报给卡片');
+  assert.ok(inline.seen.every(([, status]) => ['generating', 'downloading', 'saving'].includes(status)));
+  assert.deepEqual(inline.attemptStore.get(attempt.attemptId).stageLog, attempt.stageLog, '落进记录里，诊断信息看得到');
+
+  /* 线路只给链接、下载不了：断在「下载」。 */
+  const linked = await make({ generationReply: LINK_ONLY });
+  await assert.rejects(linked.draw());
+  [attempt] = (await linked.client.resolveTags([linked.tagId]))[0].attempts;
+  assert.equal(attempt.status, 'failed');
+  assert.deepEqual(steps(attempt), ['prepare', 'wait', 'receive', 'download']);
+  assert.equal(attempt.stage, 'download', '停在断掉的那一步');
+
+  /* 上游直接报错：断在「等线路」。 */
+  const refused = await make({ generationReply: () => { tick(34_000); return response(502, { error: { message: 'bad gateway' } }); } });
+  await assert.rejects(refused.draw());
+  [attempt] = (await refused.client.resolveTags([refused.tagId]))[0].attempts;
+  assert.deepEqual(steps(attempt), ['prepare', 'wait']);
+  assert.equal(attempt.stage, 'wait');
+  assert.equal(Date.parse(attempt.completedAt) - Date.parse(attempt.createdAt) >= 0, true);
+
+  /* 智能重试又发了一次：还是「等线路」，不重复记。 */
+  const retried = await make({ generationReply: body => ('response_format' in body ? response(400, { error: { message: "Unknown parameter: 'response_format'." } }) : null) });
+  await retried.client.updateSettings({ enableSmartRetry: true });
+  attempt = await retried.draw();
+  assert.deepEqual(steps(attempt), ['prepare', 'wait', 'receive', 'save']);
+
+  /* 诊断信息的原料里带着步骤。 */
+  const data = await refused.client.diagnostics();
+  assert.equal(data.attempts[0].stage, 'wait');
+  assert.deepEqual(data.attempts[0].stageLog.map(([name]) => name), ['prepare', 'wait']);
+});
