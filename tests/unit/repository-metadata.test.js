@@ -276,6 +276,11 @@ test('2.5.0 卡片上的「换预设」：卡片问面板要可选的预设、�
   assert.match(index, /switchBackup: async presetId => \{\s*const outcome = await panel\.selectBackupPreset\(presetId\);/);
   assert.match(renderer, /getBackupChoices: actions\.backupChoices/);
   assert.match(renderer, /onSwitchBackup: actions\.switchBackup/);
+  /* 2.13.0「再下载一次」：成没成都把这张卡片的记录重新读一遍。 */
+  assert.match(index, /redownload: async \(tag, attemptId\) => \{\s*try \{\s*await api\.redownload\(attemptId\);[\s\S]*?\} finally \{\s*await controller\.refreshTag\(tag\.tagId\)/);
+  assert.match(renderer, /onRedownload: actions\.redownload/);
+  const client = await fs.readFile(path.join(root, 'src/ui/api/client.js'), 'utf8');
+  assert.match(client, /redownload: attemptId => direct\.redownload\(attemptId\)/, '增强模式下也走直连这份');
   const css = await fs.readFile(path.join(root, 'src/ui/styles/atelier.css'), 'utf8');
   const select = /\.stia-card__preset > \.stia-card__preset-select \{([\s\S]*?)\n\}/.exec(css)?.[1] || '';
   assert.match(select, /opacity: 0 !important/, '看不见，但点得到');

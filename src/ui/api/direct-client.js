@@ -242,10 +242,13 @@ function uniqueImportedName(name, presets) {
 
 /* 1.7.5 之前的默认上限是 30 MB，4K 图装不下；只把没改过的老默认值换成新的，自己设的别的值不动。 */
 const LEGACY_MAX_IMAGE_BYTES = 30 * 1024 * 1024;
+const LEGACY_DOWNLOAD_TIMEOUT_MS = 60_000;
 
 function normalizeSettings(value = {}) {
   const merged = { ...clone(DEFAULT_SETTINGS), ...value };
   if (Number(merged.maxImageBytes) === LEGACY_MAX_IMAGE_BYTES) merged.maxImageBytes = DEFAULT_SETTINGS.maxImageBytes;
+  /* 下载线路给的图片链接最多等多久：以前 60 秒，4K 的图走远一点的图床常常不够；没改过的跟着换成新的默认值。 */
+  if (Number(merged.downloadTimeoutMs) === LEGACY_DOWNLOAD_TIMEOUT_MS) merged.downloadTimeoutMs = DEFAULT_SETTINGS.downloadTimeoutMs;
   return {
     ...merged,
     generationProvider: merged.generationProvider === 'novelai' ? 'novelai' : 'openai',
@@ -1471,6 +1474,8 @@ export function createDirectApiClient({
     const saved = [];
     /* 上游回来的图（链接或 base64）。放在 try 外面：存的时候出了错，收尾要看它是不是链接。 */
     let sources = null;
+    /* 这次请求有没有要求把图片本身传回来（见 downloadAdvice）；存的时候出了错，收尾也要用。 */
+    let inline = '';
     try {
       input.onProgress?.(clone(attempt));
       if (provider === 'novelai') {
@@ -1529,7 +1534,7 @@ export function createDirectApiClient({
       attempt.statusMessage = null;
       await persist({ persist: false });
       /* 这次请求有没有要求把图片本身传回来：线路只给链接、又下载不了时，报错按这个说（见 downloadAdvice）。 */
-      const inline = provider === 'novelai'
+      inline = provider === 'novelai'
         ? ''
         : attempt.compatibilityRetry?.adjustedParameters?.includes('response_format')
           ? 'dropped'
@@ -1541,54 +1546,10 @@ export function createDirectApiClient({
         saved.push(await saveSource(source, input, attempt, controller.signal, inline, enter));
       }
 
-      attempt.status = 'saving';
-      await persist({ persist: false });
-      const normalizedSaved = await metadataStore.putMany(saved);
-      saved.splice(0, saved.length, ...normalizedSaved);
-      for (const result of saved) rememberResult(result);
-      /* 后台那张（之后又 roll 过）画好时，新的那次已经出图，就不抢卡片上显示的那张，只进历史。 */
-      const siblings = attemptStore.forTag(input.tagId);
-      const position = siblings.findIndex(item => item.attemptId === attempt.attemptId);
-      const newerSucceeded = siblings.slice(0, Math.max(0, position)).some(item => item.status === 'succeeded');
-      /* 图片引用、当前显示哪张：写进这个聊天的侧文件（按 tagId），聊天文件不动。卡片被滑走、切了聊天
-         也一样写得到，滑回去、切回来由 resolveTags 读侧文件接回卡片。 */
-      const current = tagStore.get(input.tagId) || normalizeTagRecord({ promptHash: promptHash(tagPrompt) });
-      const latestResultId = (!newerSucceeded || !current.latestResultId)
-        ? (saved.at(-1)?.resultId || current.latestResultId || null)
-        : current.latestResultId;
-      const written = tagStore.update(input.tagId, {
-        ...current,
-        resultRefs: buildResultRefs(current, [...tagResultIds(current), ...saved.map(result => result.resultId)], lookup),
-        latestResultId,
-      });
-      await enforceResultCap(tagStore, input.tagId, written, new Set(saved.map(result => result.resultId)));
-      attempt.status = 'succeeded';
-      attempt.stage = 'done';
-      attempt.resultIds = saved.map(result => result.resultId);
-      attempt.completedAt = now();
-      /* 先改内存再写记录：卡片重绘读到的是「已完成」。聊天不用保存——楼里只有引用，没变。
-         终态记录和侧文件都延后合并写，不等它们：图已经存好、引用已经在内存里。 */
-      await persist({ persist: false });
-      persist().catch(error => console.warn('[画笺] 保存生成记录失败（图片已经存好）', error));
-      /* 画廊缩略图晚几秒在后台做（读回原图、缩小、另存一张小图），原图不动。 */
-      scheduleThumbnails(saved.map(result => result.resultId));
+      await commitSaved({ tagId: input.tagId, tagStore, tagPrompt, attempt, saved, persist });
       return clone(attempt);
     } catch (error) {
-      await Promise.allSettled(saved.map(removeFile));
-      await metadataStore.removeMany(saved.map(result => result.resultId)).catch(() => {});
-      for (const result of saved) forgetResult(result.resultId);
-      if (saved.length && tagStore.has(input.tagId)) {
-        const discarded = new Set(saved.map(result => result.resultId));
-        const current = tagStore.get(input.tagId);
-        const ids = tagResultIds(current);
-        if (ids.some(resultId => discarded.has(resultId))) {
-          const next = { ...current, resultRefs: buildResultRefs(current, ids.filter(resultId => !discarded.has(resultId)), lookup) };
-          tagStore.update(input.tagId, {
-            ...next,
-            latestResultId: discarded.has(next.latestResultId) ? normalizeLatestResultId(next, lookup) : next.latestResultId,
-          });
-        }
-      }
+      await discardSaved(input.tagId, tagStore, saved);
       const cancelled = controller.signal.aborted;
       attempt.status = cancelled ? 'cancelled' : 'failed';
       attempt.errorCode = cancelled ? null : (error.code || 'UPSTREAM_HTTP_ERROR');
@@ -1604,7 +1565,11 @@ export function createDirectApiClient({
          链接是线路给的临时地址，过一阵会失效；它常带签名，不进诊断信息。 */
       if (!cancelled) {
         const links = remoteLinks(sources);
-        if (links.length) attempt.remoteImages = links;
+        if (links.length) {
+          attempt.remoteImages = links;
+          /* 「再下载一次」要用的：这张图是哪个聊天、哪一楼的，当时有没有要求把图片本身传回来。 */
+          attempt.remoteOrigin = { chatId: input.chatId || '', messageUuid: input.messageUuid || '', inline };
+        }
       }
       attempt.completedAt = now();
       persist().catch(() => {});
@@ -1616,6 +1581,120 @@ export function createDirectApiClient({
       for (const item of references.filter(reference => reference.source === 'temporary')) {
         removeFile({ localRelativePath: item.path }).catch(error => console.warn('[画笺] 删除临时参考图失败', item.path, error));
       }
+    }
+  }
+
+  /* 图都存进酒馆之后的收尾：登记进画廊、把图片引用写进这个聊天的侧文件、这次生成记成成功、排缩略图。
+     generate 和「再下载一次」共用。 */
+  async function commitSaved({ tagId, tagStore, tagPrompt, attempt, saved, persist, keepCompletedAt = false }) {
+    attempt.status = 'saving';
+    await persist({ persist: false });
+    const normalizedSaved = await metadataStore.putMany(saved);
+    saved.splice(0, saved.length, ...normalizedSaved);
+    for (const result of saved) rememberResult(result);
+    /* 后台那张（之后又 roll 过）画好时，新的那次已经出图，就不抢卡片上显示的那张，只进历史。 */
+    const siblings = attemptStore.forTag(tagId);
+    const position = siblings.findIndex(item => item.attemptId === attempt.attemptId);
+    const newerSucceeded = siblings.slice(0, Math.max(0, position)).some(item => item.status === 'succeeded');
+    /* 图片引用、当前显示哪张：写进这个聊天的侧文件（按 tagId），聊天文件不动。卡片被滑走、切了聊天
+       也一样写得到，滑回去、切回来由 resolveTags 读侧文件接回卡片。 */
+    const current = tagStore.get(tagId) || normalizeTagRecord({ promptHash: promptHash(tagPrompt) });
+    const latestResultId = (!newerSucceeded || !current.latestResultId)
+      ? (saved.at(-1)?.resultId || current.latestResultId || null)
+      : current.latestResultId;
+    const written = tagStore.update(tagId, {
+      ...current,
+      resultRefs: buildResultRefs(current, [...tagResultIds(current), ...saved.map(result => result.resultId)], lookup),
+      latestResultId,
+    });
+    await enforceResultCap(tagStore, tagId, written, new Set(saved.map(result => result.resultId)));
+    attempt.status = 'succeeded';
+    attempt.stage = 'done';
+    attempt.resultIds = saved.map(result => result.resultId);
+    /* 再下载一次时留着原来的时刻：用时还是画这张图花的时间，不把中间隔的那段算进去。 */
+    if (!keepCompletedAt || !attempt.completedAt) attempt.completedAt = now();
+    /* 先改内存再写记录：卡片重绘读到的是「已完成」。聊天不用保存——楼里只有引用，没变。
+       终态记录和侧文件都延后合并写，不等它们：图已经存好、引用已经在内存里。 */
+    await persist({ persist: false });
+    persist().catch(error => console.warn('[画笺] 保存生成记录失败（图片已经存好）', error));
+    /* 画廊缩略图晚几秒在后台做（读回原图、缩小、另存一张小图），原图不动。 */
+    scheduleThumbnails(saved.map(result => result.resultId));
+  }
+
+  /* 没存成：已经传进酒馆的那几张删掉，画廊和侧文件里的引用也撤回。 */
+  async function discardSaved(tagId, tagStore, saved) {
+    await Promise.allSettled(saved.map(removeFile));
+    await metadataStore.removeMany(saved.map(result => result.resultId)).catch(() => {});
+    for (const result of saved) forgetResult(result.resultId);
+    if (saved.length && tagStore.has(tagId)) {
+      const discarded = new Set(saved.map(result => result.resultId));
+      const current = tagStore.get(tagId);
+      const ids = tagResultIds(current);
+      if (ids.some(resultId => discarded.has(resultId))) {
+        const next = { ...current, resultRefs: buildResultRefs(current, ids.filter(resultId => !discarded.has(resultId)), lookup) };
+        tagStore.update(tagId, {
+          ...next,
+          latestResultId: discarded.has(next.latestResultId) ? normalizeLatestResultId(next, lookup) : next.latestResultId,
+        });
+      }
+    }
+  }
+
+  /* 再下载一次：图画好了却没存进酒馆（下载超时、网络断了一下）时，用记下的链接重新下载。
+     不发生图请求、不扣钱；下成了就和正常出图一样存进酒馆和画廊，这次生成变成成功。
+     图床根本不许脚本下载的那种还是会失败，这次生成原样留着。同一次生成同时只跑一个。 */
+  const redownloads = new Map();
+  function redownload(attemptId) {
+    if (redownloads.has(attemptId)) return redownloads.get(attemptId);
+    const run = runRedownload(attemptId).finally(() => redownloads.delete(attemptId));
+    redownloads.set(attemptId, run);
+    return run;
+  }
+
+  async function runRedownload(attemptId) {
+    await ensureReady();
+    const attempt = attemptStore.get(attemptId);
+    const links = remoteLinks((attempt?.remoteImages || []).map(value => ({ sourceType: 'url', value })));
+    if (!attempt || attempt.status !== 'failed' || !links.length) {
+      throw new DirectError('VALIDATION_FAILED', '这次生成没有可以再下载的图片链接', 400, false, '这次生成没有可以再下载的图片链接');
+    }
+    const found = locateTag(compat.chat(), attempt.tagId, { isStreaming: compat.isStreaming });
+    if (found?.placement !== 'active') throw new DirectError('TAG_NOT_FOUND', '找不到对应的生图标签', 404);
+    const tagPrompt = found.prompt;
+    const tagStore = await ensureTagStore();
+    const origin = attempt.remoteOrigin || {};
+    const input = {
+      tagId: attempt.tagId,
+      chatId: origin.chatId || (typeof compat.currentChatId === 'function' ? compat.currentChatId() : ''),
+      messageUuid: origin.messageUuid || '',
+      prompt: typeof attempt.promptSnapshot === 'string' ? attempt.promptSnapshot : tagPrompt,
+    };
+    const persist = options => attemptStore.put(slimAttempt(attempt, tagPrompt), options);
+    const failedAt = attempt.completedAt;
+    const controller = new AbortController();
+    const saved = [];
+    try {
+      for (const [index, link] of links.entries()) {
+        const record = await saveSource(
+          { sourceType: 'url', value: link, generationIndex: index },
+          input,
+          attempt,
+          controller.signal,
+          origin.inline || '',
+        );
+        /* 画廊里排在它原来画出来的时间上，不是现在。 */
+        if (failedAt) record.createdAt = failedAt;
+        saved.push(record);
+      }
+      delete attempt.remoteImages;
+      delete attempt.remoteOrigin;
+      attempt.errorCode = null;
+      attempt.errorMessage = null;
+      await commitSaved({ tagId: attempt.tagId, tagStore, tagPrompt, attempt, saved, persist, keepCompletedAt: true });
+      return clone(attempt);
+    } catch (error) {
+      await discardSaved(attempt.tagId, tagStore, saved);
+      throw error;
     }
   }
 
@@ -2330,6 +2409,7 @@ export function createDirectApiClient({
       return clone(hydrateAttempt(attempt, findTag(attempt.tagId)?.tag?.prompt));
     },
     cancel,
+    redownload,
     gallery,
     galleryMetadata,
     cleanupGallery,

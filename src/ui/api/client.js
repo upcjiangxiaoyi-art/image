@@ -236,6 +236,8 @@ export function createApiClient({
     storageStatus: () => direct.storageStatus(),
     /* 诊断信息的原料：浏览器这一端的设置、记录都在直连这份里，增强模式下也走它。 */
     diagnostics: options => direct.diagnostics(options),
+    /* 图没存进酒馆时用记下的链接再下载一次：图片存在酒馆这一端，走直连这份。 */
+    redownload: attemptId => direct.redownload(attemptId),
     /* 画廊「只看这个聊天」：当前聊天用到的 messageUuid / tagId 和聊天名。 */
     chatScope: () => chatScope(compat.chat(), compat.currentChatId()),
     /* 画廊「跳到所在楼层」：在当前聊天里找这张图所在的楼，滚过去。

@@ -1611,3 +1611,76 @@ test('2.12.0 正在画的卡片上有四步条：发请求、等线路、收图�
   show({ attemptId: 'f2', status: 'failed', provider: 'openai', errorMessage: '出错了' });
   assert.equal(card.root.querySelector('.stia-card__broken'), null);
 });
+
+test('2.13.0 图没存进酒馆的卡片上有「再下载一次」：不重画，下载中按不动，没成把原因写在卡片上；没接上这个功能时不显示', async t => {
+  const { JSDOM } = await import('jsdom');
+  const dom = new JSDOM('<!doctype html><html><body></body></html>');
+  const previous = { document: globalThis.document, window: globalThis.window };
+  globalThis.document = dom.window.document;
+  globalThis.window = dom.window;
+  t.after(() => {
+    globalThis.document = previous.document;
+    globalThis.window = previous.window;
+    dom.window.close();
+  });
+  const attempt = { attemptId: 'a1', status: 'failed', provider: 'openai', errorCode: 'DIRECT_FETCH_BLOCKED', errorMessage: '下载不了', remoteImages: ['https://img.cdn.example/a.png'] };
+  const state = { tag: {}, attempts: [attempt], results: [] };
+  const calls = [];
+  let outcome = null;
+  let finish;
+  const generated = [];
+  const make = withRedownload => createCard({
+    tag: { tagId: 'tag-1', prompt: 'a cat' },
+    api: { fileUrl: id => `/user/images/${id}.png` },
+    getState: () => state,
+    onGenerate: () => { generated.push(1); },
+    onOpenGallery() {},
+    onCancel() {},
+    ...(withRedownload ? {
+      onRedownload: (tag, attemptId) => {
+        calls.push([tag.tagId, attemptId]);
+        return new Promise((resolve, reject) => { finish = () => (outcome instanceof Error ? reject(outcome) : resolve(outcome)); });
+      },
+    } : {}),
+  });
+  const card = make(true);
+  card.render();
+  const labels = () => [...card.root.querySelectorAll('.stia-actions > *')].map(node => node.textContent);
+  const again = () => [...card.root.querySelectorAll('button')].find(node => /再下载一次|正在下载/.test(node.textContent));
+  const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+
+  assert.deepEqual(labels(), ['再下载一次', '打开图片链接', '重新画一张'], '排第一个：先试不花钱的');
+  assert.ok(again().classList.contains('stia-button--primary'));
+  assert.equal(iconOf(again()), 'download');
+  assert.match(card.root.querySelector('.stia-card__status small').textContent, /「再下载一次」不重画、不扣钱/);
+
+  again().click();
+  assert.deepEqual(calls, [['tag-1', 'a1']]);
+  assert.equal(again().textContent, '正在下载…');
+  assert.equal(again().disabled, true);
+  again().click();
+  assert.equal(calls.length, 1, '下载中再点没用');
+  assert.equal(generated.length, 0, '没有重画');
+
+  /* 没下成：原因写在卡片上，按钮恢复。 */
+  outcome = Object.assign(new Error('生图成功了，但浏览器下载不了它'), { code: 'DIRECT_FETCH_BLOCKED' });
+  finish();
+  await settle();
+  assert.equal(again().textContent, '再下载一次');
+  assert.equal(again().disabled, false);
+  assert.match(card.root.querySelector('.stia-card__redownload-error').textContent, /还是没下载下来：生图成功了，但浏览器下载不了它/);
+
+  /* 再点一次：上一次的原因先收起。下成了由外面刷新卡片（记录变成成功），这里只管恢复按钮。 */
+  again().click();
+  assert.equal(card.root.querySelector('.stia-card__redownload-error'), null);
+  outcome = true;
+  finish();
+  await settle();
+  assert.equal(card.root.querySelector('.stia-card__redownload-error'), null);
+
+  /* 没接上（增强模式的老接口）：不显示这个键，说明里也不提。 */
+  const plain = make(false);
+  plain.render();
+  assert.equal([...plain.root.querySelectorAll('button')].some(node => node.textContent === '再下载一次'), false);
+  assert.equal(/再下载一次/.test(plain.root.textContent), false);
+});

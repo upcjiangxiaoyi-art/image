@@ -135,6 +135,16 @@ const actions = {
   /* 失败的卡片上「换备用线路」：用设置里的备用线路重画。 */
   fallback: tag => controller.generateWithBackup(tag),
   cancel: attemptId => controller.cancel(attemptId),
+  /* 图没存进酒馆的卡片上「再下载一次」：不重画，用记下的链接再下载；成没成都把这张卡片的记录重新读一遍。 */
+  redownload: async (tag, attemptId) => {
+    try {
+      await api.redownload(attemptId);
+      globalThis.toastr?.success?.('图下载下来了，已经存进酒馆和画廊', '画笺', { timeOut: 4000 });
+    } finally {
+      await controller.refreshTag(tag.tagId).catch(() => {});
+    }
+    return true;
+  },
   /* 卡片上的「换预设」：可选的预设和切换都问设置面板要，走它原来的切换逻辑，面板和卡片不会各说各的。 */
   presetChoices: () => panel?.presetChoices?.() || null,
   switchPreset: async presetId => {

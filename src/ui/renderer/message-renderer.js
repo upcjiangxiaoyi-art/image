@@ -433,6 +433,7 @@ export function createMessageRenderer(dependencies) {
       onRemove: actions.remove,
       onReroll: actions.reroll,
       onFallback: actions.fallback,
+      onRedownload: actions.redownload,
       onReferenceRegenerate: actions.referenceRegenerate,
       getPresetChoices: actions.presetChoices,
       onSwitchPreset: actions.switchPreset,

@@ -2869,3 +2869,98 @@ test('2.12.0 生成步骤：一步步报给卡片，记下每一步是第几毫�
   assert.equal(data.attempts[0].stage, 'wait');
   assert.deepEqual(data.attempts[0].stageLog.map(([name]) => name), ['prepare', 'wait']);
 });
+
+/* 2.13.0：图没存进酒馆（下载超时、网络断了一下）时，用记下的链接免费再下载一次，不重画。 */
+test('2.13.0 再下载一次：不发生图请求，用记下的链接把图存进酒馆和画廊，这次生成变成成功；还是下不了就原样留着', async t => {
+  const link = 'https://img.cdn.example/private/a.png?sig=SIGNED';
+  let reachable = false;
+  const downloads = [];
+  const { client, draw, tagId, edits, uploads, attemptStore } = await referenceClient(t, { editsReply: LINK_ONLY });
+  /* 图床：一开始下不了，后来通了。 */
+  const inner = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    if (String(url).startsWith('https://img.cdn.example/')) {
+      downloads.push(String(url));
+      if (!reachable) throw new TypeError('Load failed');
+      return new Response(Buffer.from(PNG_BASE64, 'base64'), { status: 200, headers: { 'Content-Type': 'image/png' } });
+    }
+    return inner(url, options);
+  };
+
+  await assert.rejects(draw(), error => error.code === 'DIRECT_FETCH_BLOCKED');
+  let [attempt] = (await client.resolveTags([tagId]))[0].attempts;
+  assert.equal(attempt.status, 'failed');
+  assert.deepEqual(attempt.remoteImages, [link]);
+  const failedAt = attempt.completedAt;
+  const uploadsBefore = uploads.length;
+
+  /* 还是下不了：报同样的错，这次生成原样留着，链接还在。 */
+  await assert.rejects(client.redownload(attempt.attemptId), error => error.code === 'DIRECT_FETCH_BLOCKED');
+  [attempt] = (await client.resolveTags([tagId]))[0].attempts;
+  assert.equal(attempt.status, 'failed');
+  assert.deepEqual(attempt.remoteImages, [link]);
+  assert.equal(edits.length, 1, '没有重新发生图请求');
+  assert.equal((await client.galleryMetadata()).items.length, 0);
+
+  /* 通了：下载、存进酒馆。 */
+  reachable = true;
+  const done = await client.redownload(attempt.attemptId);
+  assert.equal(done.status, 'succeeded');
+  assert.equal(done.resultIds.length, 1);
+  assert.equal('remoteImages' in done, false, '链接用完就不留了');
+  assert.equal(done.errorMessage, null);
+  assert.equal(done.errorCode, null);
+  assert.equal(done.stage, 'done');
+  assert.equal(done.completedAt, failedAt, '用时还是原来画这张图的时间，不把中间隔的这段算进去');
+  assert.equal(edits.length, 1, '不重画、不扣钱');
+  assert.equal(uploads.length, uploadsBefore + 1, '图传进了酒馆');
+  assert.deepEqual(downloads, [link, link, link]);
+
+  const state = (await client.resolveTags([tagId]))[0];
+  assert.equal(state.attempts[0].status, 'succeeded');
+  assert.deepEqual(state.results.map(result => result.resultId), done.resultIds, '卡片上是正常的图了');
+  assert.equal(state.tag.latestResultId, done.resultIds[0]);
+  const [record] = (await client.galleryMetadata()).items;
+  assert.equal(record.resultId, done.resultIds[0]);
+  assert.equal(record.attemptId, attempt.attemptId);
+  assert.equal(record.prompt, 'base64');
+  assert.equal(record.presetNameSnapshot, attempt.presetNameSnapshot);
+  assert.equal(record.createdAt, failedAt, '画廊里排在它原来画出来的时间上');
+  assert.deepEqual(record.references, attempt.references, '带了哪几张参考图照样记着');
+  assert.equal(attemptStore.get(attempt.attemptId).status, 'succeeded', '落进记录里');
+
+  /* 已经成功的、没有链接的、不认识的：不让再下载。 */
+  await assert.rejects(client.redownload(attempt.attemptId), error => error.code === 'VALIDATION_FAILED');
+  await assert.rejects(client.redownload('nope'), error => error.code === 'VALIDATION_FAILED');
+});
+
+test('2.13.0 再下载一次：同时点两下只下载一遍；下载等待时间默认 3 分钟，老的 60 秒自动换成新的', async t => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let downloads = 0;
+  const { client, draw, tagId } = await referenceClient(t, { editsReply: LINK_ONLY });
+  await assert.rejects(draw());
+  const [attempt] = (await client.resolveTags([tagId]))[0].attempts;
+  const inner = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    if (String(url).startsWith('https://img.cdn.example/')) {
+      downloads += 1;
+      await gate;
+      return new Response(Buffer.from(PNG_BASE64, 'base64'), { status: 200, headers: { 'Content-Type': 'image/png' } });
+    }
+    return inner(url, options);
+  };
+  const first = client.redownload(attempt.attemptId);
+  const second = client.redownload(attempt.attemptId);
+  release();
+  const [a, b] = await Promise.all([first, second]);
+  assert.equal(downloads, 1);
+  assert.deepEqual(a.resultIds, b.resultIds);
+  assert.equal((await client.galleryMetadata()).items.length, 1, '不会存出两张');
+
+  assert.equal((await client.getSettings()).downloadTimeoutMs, 180_000);
+  await client.updateSettings({ downloadTimeoutMs: 60_000 });
+  assert.equal((await client.getSettings()).downloadTimeoutMs, 180_000, '没改过的老默认值跟着换');
+  await client.updateSettings({ downloadTimeoutMs: 45_000 });
+  assert.equal((await client.getSettings()).downloadTimeoutMs, 45_000, '自己设过别的值的不动');
+});

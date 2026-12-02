@@ -268,6 +268,9 @@ export function createCard({
      onSwitchBackup(id) 把备用线路换过去。用得了备用线路、可挑的预设不止一个才显示。 */
   getBackupChoices,
   onSwitchBackup,
+  /* 「再下载一次」：onRedownload(tag, attemptId) 用记下的链接重新下载这次生成的图，不重画。
+     下成了由外面把这张卡片的记录刷新成成功；没成就 reject，原因写在卡片上。 */
+  onRedownload,
 }) {
   const root = document.createElement('section');
   root.className = 'stia-card';
@@ -302,6 +305,9 @@ export function createCard({
   let switching = false;
   /* 「备用」正在切换中。 */
   let switchingBackup = false;
+  /* 「再下载一次」：正在下载的是哪次生成；上一次没下成的原因（按生成记，换了一次生成就不显示）。 */
+  let redownloadingId = null;
+  let redownloadError = null;
   /* 没存进酒馆、直接从线路给的链接显示的图：按链接留着 <img>（重画卡片不重新加载），打不开的记一笔不再试。 */
   const remoteCache = new Map();
 
@@ -806,6 +812,7 @@ export function createCard({
       duration, info, imageSize, canUseBackup, canReference,
       canSwitch && [choices.kind, choices.activeId, choices.busy === true, choices.items, switching],
       canBackup && [backup.activeId, backup.busy === true, backup.items, switchingBackup],
+      redownloadingId, redownloadError,
     ]);
     if (signature === lastSignature) {
       /* 卡片被摘下又放回（酒馆重建这一层）时计时可能停了，顺手续上。 */
@@ -993,11 +1000,13 @@ export function createCard({
         root.classList.add('stia-card--salvaged');
         const heading = statusHeading('alert', '图画好了，没能存进酒馆', ' ', 'is-warning');
         const subtitle = heading.querySelector('small');
+        const canRedownload = typeof onRedownload === 'function';
+        const free = canRedownload ? '「再下载一次」不重画、不扣钱；' : '';
         /* 图加载不出来是过后才知道的（链接过期了、这台设备连不上那台主机）：说明跟着改，别还写着「上面这张」。 */
         const describe = () => {
           subtitle.textContent = remote.every(link => remoteCache.get(link)?.broken)
-            ? '线路给了图片链接，但现在打不开，图显示不出来。可以点下面的键在新标签页里再试一次。再画一张会再扣一次钱。'
-            : '上面这张是直接从线路给的链接显示的。长按图片可以存到相册；链接过一阵会失效，想留就现在存。再画一张会再扣一次钱。';
+            ? `线路给了图片链接，但现在打不开，图显示不出来。可以点下面的键在新标签页里再试一次。${free}再画一张会再扣一次钱。`
+            : `上面这张是直接从线路给的链接显示的。长按图片可以存到相册；链接过一阵会失效，想留就现在存。${free}再画一张会再扣一次钱。`;
         };
         root.append(remoteMedia(remote, actualPrompt, describe));
         describe();
@@ -1010,6 +1019,39 @@ export function createCard({
         text.textContent = attempt.errorMessage || '下载不了线路给的图片';
         why.append(summary, text);
         body.append(why);
+        if (redownloadError?.attemptId === attempt.attemptId) {
+          const failedAgain = document.createElement('p');
+          failedAgain.className = 'stia-card__redownload-error';
+          failedAgain.textContent = `还是没下载下来：${redownloadError.message}`;
+          body.append(failedAgain);
+        }
+        /* 先试不花钱的：用记下的链接再下载一次。下载超时、网络断了一下的这样就能救回来。 */
+        if (canRedownload) {
+          const busy = redownloadingId === attempt.attemptId;
+          const again = button(busy ? '正在下载…' : '再下载一次', 'stia-button--primary', () => {
+            if (redownloadingId) return;
+            const attemptId = attempt.attemptId;
+            redownloadingId = attemptId;
+            redownloadError = null;
+            let run;
+            try {
+              run = Promise.resolve(onRedownload(tag, attemptId));
+            } catch (error) {
+              run = Promise.reject(error);
+            }
+            render();
+            run
+              .catch(error => {
+                redownloadError = { attemptId, message: error?.message || '下载失败' };
+              })
+              .then(() => {
+                redownloadingId = null;
+                render();
+              });
+          }, 'download');
+          again.disabled = busy;
+          actions.append(again);
+        }
         remote.forEach((link, index) => {
           const open = document.createElement('a');
           open.className = 'stia-button';

@@ -1,5 +1,5 @@
 /* 唯一的前端版本号；用 npm run version:set 统一修改，测试会检查各处一致。 */
-export const VERSION = '2.12.0';
+export const VERSION = '2.13.0';
 export const MODULE_NAME = 'stImageAtelier';
 export const DISPLAY_NAME = '画笺';
 export const API_ROOT = '/api/plugins/st-image-atelier';
@@ -63,7 +63,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
   allowHttp: false,
   /* 4K 的 PNG 常常二三十 MB，30 MB 的上限不够；没改过的老上限会自动换成 64 MB。 */
   maxImageBytes: 64 * 1024 * 1024,
-  downloadTimeoutMs: 60_000,
+  /* 下载线路给的图片链接最多等这么久。4K 的图走远一点的图床，60 秒常常不够。 */
+  downloadTimeoutMs: 180_000,
 });
 
 export const DEFAULT_NOVELAI_CONFIG = Object.freeze({

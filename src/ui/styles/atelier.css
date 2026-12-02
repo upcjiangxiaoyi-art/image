@@ -1248,6 +1248,14 @@
   font-variant-numeric: tabular-nums !important;
 }
 
+/* 「再下载一次」又没成时的那句原因。 */
+.stia-card__redownload-error {
+  margin: 0;
+  color: var(--stia-danger);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
 .stia-card__media {
   position: relative;
   min-height: 120px;
