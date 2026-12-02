@@ -444,6 +444,15 @@ test('自动换备用线路：开了开关又明显是线路挂了，不弹报�
   assert.equal(calls.generate.length, 6, '主线路限流自动换一次；备用线路也失败就停，不来回打转');
   assert.equal(calls.problems.at(-1).context.attempt.status, 'failed');
   assert.equal(calls.problems.at(-1).fallback, undefined);
+
+  /* 2.13.1：线路在画之前就拒了（HTTP 400，没说哪个参数，不花钱）：也自动换。以前只能手动再点。 */
+  const before = calls.generate.length;
+  outcomes.push(new DirectError('UPSTREAM_HTTP_ERROR', 'Invalid request parameters.', 400, false, '上游生图请求失败（HTTP 400）'));
+  const rescued = await controller.generate(tag, 'manual');
+  assert.equal(rescued.status, 'succeeded');
+  assert.equal(calls.generate.length, before + 2);
+  assert.equal(calls.generate.at(-1).presetId, 'stable');
+  assert.equal(calls.generate.at(-1).statusMessage, '主线路拒绝了这次请求，已换备用线路「稳定组」重画');
 });
 
 test('失败卡片上的「换备用线路」；没设备用线路、NovelAI、增强模式时没有备用线路', async () => {

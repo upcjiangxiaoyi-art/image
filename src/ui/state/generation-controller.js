@@ -198,7 +198,8 @@ export function createGenerationController({
         /* 开了「自动换备用线路」、又明显是这条线路挂了：不弹报错，直接用备用线路照原请求重画，
            卡片上写一句。备用线路自己再失败时 backupPresetFor 不会再给，不会来回打转。 */
         if (backup && advice.auto && store.state.settings.enableAutoFallback === true) {
-          return onBackup({ statusMessage: `主线路${advice.title}，已换备用线路「${backup.name}」重画` });
+          const why = advice.rejected ? '拒绝了这次请求' : advice.title;
+          return onBackup({ statusMessage: `主线路${why}，已换备用线路「${backup.name}」重画` });
         }
         onProblem(
           { attempt: failed, error, quality, placement, background },

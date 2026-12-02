@@ -1604,8 +1604,8 @@ export function createToolPanel({ api, store, onError = () => {} }) {
   const autoFallbackField = field('主线路挂了自动换备用线路', enableAutoFallback);
   autoFallbackField.classList.add('stia-switch-field', 'stia-switch-field--row');
   const autoFallbackDescription = document.createElement('small');
-  autoFallbackDescription.textContent = '要先设好备用线路。只在连不上、上游 5xx、限流、密钥或余额出问题时自动换一次，不弹报错；'
-    + '超时和审核拦截不换。会多花一次备用线路的钱';
+  autoFallbackDescription.textContent = '要先设好备用线路。连不上、上游 5xx、限流、密钥或余额出问题，或者线路一上来就把请求拒了（没花钱）时，'
+    + '自动换一次，不弹报错；超时、审核拦截、图已经画好只是没下载下来的不换。会多花一次备用线路的钱';
   autoFallbackField.querySelector('span')?.append(autoFallbackDescription);
   automationSection.append(autoField, promptOverrideField, smartRetryField, autoFallbackField, errorPopupField);
 

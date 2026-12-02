@@ -687,7 +687,19 @@ test('哪些失败值得换备用线路：审核拦截和存进酒馆失败不�
     { manual: true, auto: false },
     '图已经画好了只是下载失败，不自动再花一次',
   );
-  assert.deepEqual(pick(advice('UPSTREAM_HTTP_ERROR', '上游生图请求失败（HTTP 400）：quality not supported', 400)), { manual: true, auto: false });
+  /* 2.13.1：线路在画之前就拒了（4xx）：没花钱，换一条线路正合适。以前这种不自动换。 */
+  assert.deepEqual(pick(advice('UPSTREAM_HTTP_ERROR', '上游生图请求失败（HTTP 400）：quality not supported', 400)), { manual: true, auto: true });
+  assert.deepEqual(pick(advice('UPSTREAM_HTTP_ERROR', '上游生图请求失败（HTTP 400）：Invalid request parameters.', 400)), { manual: true, auto: true });
+  assert.equal(advice('UPSTREAM_HTTP_ERROR', '上游生图请求失败（HTTP 400）：Invalid request parameters.', 400).rejected, true);
+  for (const status of [404, 413, 422]) {
+    assert.equal(advice('UPSTREAM_HTTP_ERROR', `上游生图请求失败（HTTP ${status}）`, status).auto, true, `HTTP ${status}`);
+  }
+  assert.equal(advice('UPSTREAM_HTTP_ERROR', '上游生图请求失败（HTTP 408）：timeout', 408).auto, false, '408 是超时：可能还在画');
+  assert.equal(advice('UPSTREAM_HTTP_ERROR', '上游生图请求失败（HTTP 502）：bad gateway', 502).rejected, false, '5xx 不叫「拒绝」');
+  assert.equal(advice('UPSTREAM_RESPONSE_INVALID', '上游没有返回图片', 200).auto, false, '回了 200 却没有图：可能已经扣钱，不自动换');
+  assert.equal(advice('IMAGE_DOWNLOAD_FAILED', 'HTTP 403', 403).auto, false, '图床回 403：图已经画好了，不能当成线路拒了请求再花一次');
+  assert.equal(advice('IMAGE_DOWNLOAD_FAILED', 'HTTP 403', 403).rejected, false);
+  assert.equal(advice('UPSTREAM_HTTP_ERROR', '上游生图请求失败（HTTP 400）：prompt is unsafe', 400).rejected, false, '审核拦截不算');
   assert.deepEqual(pick(advice('UPSTREAM_HTTP_ERROR', '上游生图请求失败（HTTP 400）：prompt is unsafe', 400)), { manual: false, auto: false }, '审核拦截换了也出不来');
   assert.deepEqual(pick(advice('LOCAL_SAVE_FAILED', '无法保存到酒馆')), { manual: false, auto: false });
 });

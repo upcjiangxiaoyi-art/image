@@ -96,9 +96,11 @@ function problemTitle({ code, httpStatus, text, fallback }) {
 /* 主线路失败后换备用线路值不值得：
    - manual（弹窗和失败的卡片上给「换备用线路」）：除了审核拦截（换了也照样被拦）和存进酒馆失败
      （是本地的问题）都给；
-   - auto（开了「自动换备用线路」时直接换）：只在明显是这条线路挂了的时候——连不上、上游 5xx、限流、
-     密钥或余额有问题、接口没配好。超时不自动换（中转站可能还在画、照样扣钱），参数被拒、图片下载
-     失败也不自动换。 */
+   - auto（开了「自动换备用线路」时直接换）：明显是这条线路挂了的时候——连不上、上游 5xx、限流、
+     密钥或余额有问题、接口没配好；还有线路在画之前就把请求拒了的时候（HTTP 4xx：参数不认、模型没有、
+     请求太大……这时候没花钱，换一条线路正合适）。超时不自动换（中转站可能还在画、照样扣钱），
+     图片下载失败、回了 200 却没有图也不自动换（图多半已经画了）。
+   - rejected：是不是「线路在画之前就拒了」那一种，卡片上那句话按它说。 */
 const CHANNEL_DOWN_TITLES = new Set([
   '连不上服务器',
   '上游服务器出错',
@@ -118,10 +120,16 @@ export function fallbackAdvice({ attempt, error } = {}) {
     fallback: '生成失败',
   });
   const moderation = title === '内容被审核拦截';
+  const httpStatus = httpStatusOf(attempt, error);
+  const rejected = !moderation
+    && code === 'UPSTREAM_HTTP_ERROR'
+    && httpStatus >= 400 && httpStatus < 500
+    && title !== '请求超时';
   return {
     title,
+    rejected,
     manual: !moderation && code !== 'LOCAL_SAVE_FAILED',
-    auto: !moderation && (CHANNEL_DOWN_TITLES.has(title) || QUOTA_PATTERN.test(message)),
+    auto: !moderation && (CHANNEL_DOWN_TITLES.has(title) || QUOTA_PATTERN.test(message) || rejected),
   };
 }
 
