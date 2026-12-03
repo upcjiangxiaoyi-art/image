@@ -1132,6 +1132,12 @@ export function createCard({
     root.append(body);
   }
 
-  /* viewerOptions(resultId)：出图浮标点开时用，和点卡片上的图看到的一样。 */
-  return { root, render, viewerOptions: originalOptions };
+  /* 出图浮标用的两个：viewerOptions(resultId) 点开时和点卡片上的图看到的一样；
+     imageElement(resultId) 是卡片上正显示着这张图的那个 <img>（没在显示它就是 null），浮标量它露出来多少。 */
+  function imageElement(resultId) {
+    const image = imageCache.get(api.fileUrl(resultId));
+    return image?.isConnected ? image : null;
+  }
+
+  return { root, render, viewerOptions: originalOptions, imageElement };
 }

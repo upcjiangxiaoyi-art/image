@@ -148,7 +148,8 @@ function actionTitle(control) {
   return label ? `${label}失败` : '设置操作失败';
 }
 
-export function createToolPanel({ api, store, onError = () => {} }) {
+/* getArrivals()：出图浮标最近几次的经过，诊断信息里带上；没给就不写那一段。 */
+export function createToolPanel({ api, store, onError = () => {}, getArrivals = null }) {
   const overlay = document.createElement('div');
   overlay.className = 'stia-overlay';
   overlay.hidden = true;
@@ -1608,7 +1609,7 @@ export function createToolPanel({ api, store, onError = () => {} }) {
   const arrivalChipField = field('出图浮标', enableArrivalChip);
   arrivalChipField.classList.add('stia-switch-field', 'stia-switch-field--row');
   const arrivalChipDescription = document.createElement('small');
-  arrivalChipDescription.textContent = '图画好时卡片不在屏幕上（比如还在上面看正文），右下角冒出一个小浮标，点一下看图，点叉收起；卡片就在眼前时不出现';
+  arrivalChipDescription.textContent = '图画好时那张图没露在屏幕上（在上面看正文，或者停在卡片上、图从下面长出来大半截在屏幕外），右下角冒出一个小浮标，点一下看图，点叉收起；整张图就在眼前时不出现';
   arrivalChipField.querySelector('span')?.append(arrivalChipDescription);
   const autoFallbackField = field('主线路挂了自动换备用线路', enableAutoFallback);
   autoFallbackField.classList.add('stia-switch-field', 'stia-switch-field--row');
@@ -1881,6 +1882,7 @@ export function createToolPanel({ api, store, onError = () => {} }) {
       now: new Date(),
       userAgent: globalThis.navigator?.userAgent || '',
       viewport: `${globalThis.window?.innerWidth ?? '?'} × ${globalThis.window?.innerHeight ?? '?'}`,
+      ...(typeof getArrivals === 'function' ? { arrivals: getArrivals() } : {}),
     });
     return problem ? `${text}\n\n【预设、数据文件、生成记录这些没读到：${problem}】` : text;
   }

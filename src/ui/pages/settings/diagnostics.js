@@ -180,6 +180,8 @@ export function buildDiagnostics({
   storage = null,
   lineMemory = null,
   attempts = null,
+  /* 出图浮标最近几次的经过：[{ at, steps }]，最新的在前。没给就不写这一段。 */
+  arrivals = null,
 } = {}) {
   const stamp = localParts(now, offsetMinutes);
   const isNovelAi = settings.generationProvider === 'novelai';
@@ -218,6 +220,15 @@ export function buildDiagnostics({
     sections.push(shown.length
       ? [`【最近 ${shown.length} 次生成】（最新的在前）`, ...shown.flatMap((attempt, index) => attemptLines(attempt, index, offsetMinutes))]
       : ['【最近的生成】', '还没有生成记录']);
+  }
+  /* 浮标冒没冒、为什么。只记在这次打开页面期间，刷新就没了。 */
+  if (Array.isArray(arrivals)) {
+    sections.push(arrivals.length
+      ? ['【出图浮标】（这次打开页面以来，最新的在前）', ...arrivals.map((entry, index) => {
+        const at = localParts(new Date(entry.at), offsetMinutes);
+        return `${index + 1}. ${at ? at.clock : '时间不详'} ${oneLine((entry.steps || []).join(' → ')) || '没有记下经过'}`;
+      })]
+      : ['【出图浮标】', '这次打开页面以来还没有出过图（刷新页面会清空这一段）']);
   }
   return sections.map(lines => lines.join('\n')).join('\n\n');
 }

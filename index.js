@@ -96,11 +96,11 @@ async function runGalleryCleanup() {
   }
 }
 
-/* 出图浮标：图画好时卡片不在屏幕上，右下角冒个小浮标，点一下看图。渲染器在下面才建，用到时再取。 */
+/* 出图浮标：图画好时那张图不在屏幕上，右下角冒个小浮标，点一下看图。渲染器在下面才建，用到时再取。 */
 let renderer;
 const arrivalChip = createArrivalChip({
   enabled: () => store.state.settings.enableArrivalChip !== false,
-  cardElement: tagId => renderer?.cardElement(tagId) || null,
+  imageElement: item => renderer?.imageElement(item.tagId, item.resultId) || null,
   thumbnail: item => api.fileUrl(item.resultId),
   /* 和点卡片上的图一样（同一张卡的别的图可以左右翻）；卡片刚好被酒馆重画、问不到时，就只看这一张。 */
   open: item => {
@@ -304,7 +304,7 @@ function announceUpdate() {
 
 function initialize() {
   errorDialog = createErrorDialog();
-  panel = createToolPanel({ api, store, onError: reportError });
+  panel = createToolPanel({ api, store, onError: reportError, getArrivals: () => arrivalChip.history() });
   promptOverrideDialog = createPromptOverrideDialog();
   installToolButton();
   events.bind();

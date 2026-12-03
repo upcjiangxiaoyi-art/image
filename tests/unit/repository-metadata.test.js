@@ -314,6 +314,10 @@ test('2.14.0 出图浮标：开关默认开、只存在浏览器这一端；出�
   assert.match(index, /createArrivalChip\(/);
   assert.match(index, /arrivalChip\.arrived\(\{ attempt, \.\.\.info \}\)/);
   assert.match(index, /enabled: \(\) => store\.state\.settings\.enableArrivalChip !== false/);
+  assert.match(index, /imageElement: item => renderer\?\.imageElement\(item\.tagId, item\.resultId\) \|\| null/, '2.14.1：量的是图，不是卡片');
+  assert.doesNotMatch(index, /cardElement/);
+  assert.match(index, /getArrivals: \(\) => arrivalChip\.history\(\)/, '诊断信息里带上浮标最近几次的经过');
+  assert.match(settings, /arrivals: getArrivals\(\)/);
   assert.match(index, /compat\.on\(\['CHAT_CHANGED'\], \(\) => arrivalChip\.clear\(\)\)/);
   assert.match(index, /arrivalChip\.forget\(tag\.tagId\)/);
   const pkg = await fs.readFile(path.join(root, 'package.json'), 'utf8');
