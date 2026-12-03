@@ -21,7 +21,6 @@ export function createStore() {
       enabled: true,
       autoGenerate: false,
       enableErrorPopup: true,
-      enableArrivalChip: true,
       backupPresetId: '',
       enableAutoFallback: false,
       generationProvider: 'openai',

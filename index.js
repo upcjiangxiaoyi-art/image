@@ -23,7 +23,6 @@ import { describeBytes } from './src/ui/state/tag-footprint.js';
 import { createPromptOverrideDialog } from './src/ui/pages/prompt-override/prompt-override.js';
 import { createErrorDialog, createProblemReporter } from './src/ui/pages/error-dialog/error-dialog.js';
 import { createGenerationController } from './src/ui/state/generation-controller.js';
-import { createArrivalChip } from './src/ui/pages/arrival-chip/arrival-chip.js';
 import { openImageViewer } from './src/ui/media/image-viewer.js';
 import { MODULE_NAME, VERSION } from './src/shared/constants.js';
 import { createVersionMemory, planUpdateNotice } from './src/shared/release-notes.js';
@@ -96,38 +95,12 @@ async function runGalleryCleanup() {
   }
 }
 
-/* 出图浮标：图画好时那张图不在屏幕上，右下角冒个小浮标，点一下看图。渲染器在下面才建，用到时再取。 */
-let renderer;
-const arrivalChip = createArrivalChip({
-  enabled: () => store.state.settings.enableArrivalChip !== false,
-  imageElement: item => renderer?.imageElement(item.tagId, item.resultId) || null,
-  thumbnail: item => api.fileUrl(item.resultId),
-  /* 和点卡片上的图一样（同一张卡的别的图可以左右翻）；卡片刚好被酒馆重画、问不到时，就只看这一张。 */
-  open: item => {
-    const prompt = item.attempt?.promptSnapshot || item.attempt?.resolvedPrompt || '';
-    openImageViewer(renderer?.viewerOptions(item.tagId, item.resultId) || {
-      src: api.fileUrl(item.resultId),
-      alt: prompt.slice(0, 120),
-      filename: item.resultId,
-      prompt,
-      meta: item.attempt?.model || '',
-    });
-  },
-});
-
 const controller = createGenerationController({
   api,
   store,
   compat,
   onProblem: reportProblem,
-  onSucceeded: (attempt, info) => {
-    setTimeout(() => void runGalleryCleanup(), GALLERY_CLEANUP_AFTER_RESULT_MS);
-    try {
-      arrivalChip.arrived({ attempt, ...info });
-    } catch (error) {
-      console.warn('[画笺] 出图浮标没能显示', error);
-    }
-  },
+  onSucceeded: () => { setTimeout(() => void runGalleryCleanup(), GALLERY_CLEANUP_AFTER_RESULT_MS); },
   onError: reportError,
 });
 const { generate } = controller;
@@ -201,7 +174,7 @@ const actions = {
   openGallery: () => panel.show('gallery'),
   remove: async tag => removeTag(tag),
 };
-renderer = createMessageRenderer({ compat, api, store, actions });
+const renderer = createMessageRenderer({ compat, api, store, actions });
 
 /* 2.0.0：打开聊天后如果还有旧格式的楼（整份标签数据写在聊天里），提醒一次去整理。手机上看不到控制台，
    用酒馆的 toastr；每个聊天每次会话只说一遍。只算账，不动任何数据。 */
@@ -257,13 +230,11 @@ async function removeTag(tag) {
   if (messageId < 0) {
     renderer.removeCard(tag.tagId);
     store.removeTag(tag.tagId);
-    arrivalChip.forget(tag.tagId);
     return false;
   }
   const { changed } = removeDrawTagFromMessage(chat[messageId], tag.tagId, { prompt: tag.prompt });
   renderer.removeCard(tag.tagId);
   store.removeTag(tag.tagId);
-  arrivalChip.forget(tag.tagId);
   if (!changed) return false;
   /* 它的生成记录在独立存储里，一起清掉（硬删除）。 */
   void Promise.resolve(api.forgetTag?.(tag.tagId)).catch(error => {
@@ -304,12 +275,10 @@ function announceUpdate() {
 
 function initialize() {
   errorDialog = createErrorDialog();
-  panel = createToolPanel({ api, store, onError: reportError, getArrivals: () => arrivalChip.history() });
+  panel = createToolPanel({ api, store, onError: reportError });
   promptOverrideDialog = createPromptOverrideDialog();
   installToolButton();
   events.bind();
-  /* 换了聊天：上一个聊天里「刚画好」的浮标收起。 */
-  compat.on(['CHAT_CHANGED'], () => arrivalChip.clear());
   void events.hydrate().catch(error => {
     console.error('[画笺] 加载聊天里的生图卡片失败', error);
     reportError(error, '加载聊天里的生图卡片失败');

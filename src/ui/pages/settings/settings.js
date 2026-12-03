@@ -148,8 +148,7 @@ function actionTitle(control) {
   return label ? `${label}失败` : '设置操作失败';
 }
 
-/* getArrivals()：出图浮标最近几次的经过，诊断信息里带上；没给就不写那一段。 */
-export function createToolPanel({ api, store, onError = () => {}, getArrivals = null }) {
+export function createToolPanel({ api, store, onError = () => {} }) {
   const overlay = document.createElement('div');
   overlay.className = 'stia-overlay';
   overlay.hidden = true;
@@ -195,7 +194,6 @@ export function createToolPanel({ api, store, onError = () => {}, getArrivals = 
   const enableSmartRetry = input('checkbox');
   const enableAutoFallback = input('checkbox');
   const enableErrorPopup = input('checkbox');
-  const enableArrivalChip = input('checkbox');
   const themeMode = select([
     ['tavern', '跟随酒馆主题'],
     ['light', '日间模式'],
@@ -481,9 +479,6 @@ export function createToolPanel({ api, store, onError = () => {}, getArrivals = 
   });
   enableErrorPopup.addEventListener('change', () => {
     void persistBooleanSetting(enableErrorPopup, 'enableErrorPopup', '报错弹窗已开启', '报错弹窗已关闭');
-  });
-  enableArrivalChip.addEventListener('change', () => {
-    void persistBooleanSetting(enableArrivalChip, 'enableArrivalChip', '出图浮标已开启', '出图浮标已关闭');
   });
   enableAutoFallback.addEventListener('change', () => {
     void persistBooleanSetting(
@@ -1606,18 +1601,13 @@ export function createToolPanel({ api, store, onError = () => {}, getArrivals = 
   const errorPopupDescription = document.createElement('small');
   errorPopupDescription.textContent = '生图失败、连不上、超时、被审核拦截等报错时弹出提示，点一下就关；重 roll 后上一版的图画好了也在这里提醒';
   errorPopupField.querySelector('span')?.append(errorPopupDescription);
-  const arrivalChipField = field('出图浮标', enableArrivalChip);
-  arrivalChipField.classList.add('stia-switch-field', 'stia-switch-field--row');
-  const arrivalChipDescription = document.createElement('small');
-  arrivalChipDescription.textContent = '图画好时那张图没露在屏幕上（在上面看正文，或者停在卡片上、图从下面长出来大半截在屏幕外），右下角冒出一个小浮标，点一下看图，点叉收起；整张图就在眼前时不出现';
-  arrivalChipField.querySelector('span')?.append(arrivalChipDescription);
   const autoFallbackField = field('主线路挂了自动换备用线路', enableAutoFallback);
   autoFallbackField.classList.add('stia-switch-field', 'stia-switch-field--row');
   const autoFallbackDescription = document.createElement('small');
   autoFallbackDescription.textContent = '要先设好备用线路。连不上、上游 5xx、限流、密钥或余额出问题，或者线路一上来就把请求拒了（没花钱）时，'
     + '自动换一次，不弹报错；超时、审核拦截、图已经画好只是没下载下来的不换。会多花一次备用线路的钱';
   autoFallbackField.querySelector('span')?.append(autoFallbackDescription);
-  automationSection.append(autoField, promptOverrideField, smartRetryField, autoFallbackField, errorPopupField, arrivalChipField);
+  automationSection.append(autoField, promptOverrideField, smartRetryField, autoFallbackField, errorPopupField);
 
   /* 备用线路只在免服务端模式的 GPT 下有：NovelAI 只有一套配置，增强模式只有一个预设。 */
   function syncBackupControls() {
@@ -1882,7 +1872,6 @@ export function createToolPanel({ api, store, onError = () => {}, getArrivals = 
       now: new Date(),
       userAgent: globalThis.navigator?.userAgent || '',
       viewport: `${globalThis.window?.innerWidth ?? '?'} × ${globalThis.window?.innerHeight ?? '?'}`,
-      ...(typeof getArrivals === 'function' ? { arrivals: getArrivals() } : {}),
     });
     return problem ? `${text}\n\n【预设、数据文件、生成记录这些没读到：${problem}】` : text;
   }
@@ -2006,7 +1995,6 @@ export function createToolPanel({ api, store, onError = () => {}, getArrivals = 
         enablePromptOverrideRegenerate: enablePromptOverrideRegenerate.checked,
         enableSmartRetry: enableSmartRetry.checked,
         enableErrorPopup: enableErrorPopup.checked,
-        enableArrivalChip: enableArrivalChip.checked,
         generationProvider: provider,
         executionMode: requestedMode,
         allowHttp: allowHttp.checked,
@@ -2075,7 +2063,6 @@ export function createToolPanel({ api, store, onError = () => {}, getArrivals = 
       enablePromptOverrideRegenerate.checked = settings.enablePromptOverrideRegenerate === true;
       enableSmartRetry.checked = settings.enableSmartRetry === true;
       enableErrorPopup.checked = settings.enableErrorPopup !== false;
-      enableArrivalChip.checked = settings.enableArrivalChip !== false;
       enableAutoFallback.checked = settings.enableAutoFallback === true;
       themeMode.value = ['tavern', 'light', 'dark'].includes(settings.themeMode)
         ? settings.themeMode

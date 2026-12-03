@@ -289,37 +289,3 @@ test('2.5.0 卡片上的「换预设」：卡片问面板要可选的预设、�
   const name = /\.stia-card__preset-name \{([\s\S]*?)\n\}/.exec(css)?.[1] || '';
   assert.match(name, /text-overflow: ellipsis/, '预设名太长就省略，不把按钮撑成两行');
 });
-
-test('2.14.0 出图浮标：开关默认开、只存在浏览器这一端；出图成功时交给浮标，换聊天、删卡片时收起；样式和测试都接上了', async () => {
-  assert.equal(DEFAULT_SETTINGS.enableArrivalChip, true);
-  const settings = await fs.readFile(path.join(root, 'src/ui/pages/settings/settings.js'), 'utf8');
-  assert.match(settings, /field\('出图浮标', enableArrivalChip\)/);
-  assert.match(settings, /enableArrivalChip: enableArrivalChip\.checked/);
-  const extensionSettings = { stImageAtelier: { settings: { enabled: true } } };
-  const create = () => createDirectApiClient({
-    compat: { chat: () => [], save: async () => {}, headers: () => ({}) },
-    extensionSettings,
-    saveSettingsDebounced: () => {},
-    galleryStore: createMemoryGalleryMetadataStore(),
-    attemptStore: createMemoryAttemptStore(),
-    keyStorage: { getItem: () => null, setItem() {}, removeItem() {} },
-  });
-  assert.equal((await create().getSettings()).enableArrivalChip, true, '旧设置自动补为开启');
-  await create().updateSettings({ enableArrivalChip: false });
-  assert.equal((await create().getSettings()).enableArrivalChip, false);
-  const client = await fs.readFile(path.join(root, 'src/ui/api/client.js'), 'utf8');
-  assert.equal(client.match(/enableArrivalChip: local\.enableArrivalChip/g)?.length, 2, '增强模式下读、存都用本地这份');
-  assert.match(client, /delete remotePatch\.enableArrivalChip/, '不发给服务端插件');
-  const index = await fs.readFile(path.join(root, 'index.js'), 'utf8');
-  assert.match(index, /createArrivalChip\(/);
-  assert.match(index, /arrivalChip\.arrived\(\{ attempt, \.\.\.info \}\)/);
-  assert.match(index, /enabled: \(\) => store\.state\.settings\.enableArrivalChip !== false/);
-  assert.match(index, /imageElement: item => renderer\?\.imageElement\(item\.tagId, item\.resultId\) \|\| null/, '2.14.1：量的是图，不是卡片');
-  assert.doesNotMatch(index, /cardElement/);
-  assert.match(index, /getArrivals: \(\) => arrivalChip\.history\(\)/, '诊断信息里带上浮标最近几次的经过');
-  assert.match(settings, /arrivals: getArrivals\(\)/);
-  assert.match(index, /compat\.on\(\['CHAT_CHANGED'\], \(\) => arrivalChip\.clear\(\)\)/);
-  assert.match(index, /arrivalChip\.forget\(tag\.tagId\)/);
-  const pkg = await fs.readFile(path.join(root, 'package.json'), 'utf8');
-  assert.match(pkg, /tests\/unit\/arrival-chip\.test\.js/);
-});

@@ -254,7 +254,6 @@ function normalizeSettings(value = {}) {
     generationProvider: merged.generationProvider === 'novelai' ? 'novelai' : 'openai',
     backupPresetId: String(merged.backupPresetId || ''),
     enableAutoFallback: merged.enableAutoFallback === true,
-    enableArrivalChip: merged.enableArrivalChip !== false,
     executionMode: merged.executionMode === 'server' ? 'server' : 'direct',
     themeMode: normalizeThemeMode(merged.themeMode),
     ...normalizeRetentionSettings(merged),

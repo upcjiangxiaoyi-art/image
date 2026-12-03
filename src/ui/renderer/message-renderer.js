@@ -603,14 +603,5 @@ export function createMessageRenderer(dependencies) {
     }
   });
 
-  /* 出图浮标用：卡片上正显示着这张图的那个 <img>（没在显示、卡片被酒馆拿掉了就是 null），和这张图在看图器里的内容。 */
-  function imageElement(tagId, resultId) {
-    return cards.get(tagId)?.imageElement?.(resultId) || null;
-  }
-
-  function viewerOptions(tagId, resultId) {
-    return cards.get(tagId)?.viewerOptions?.(resultId) || null;
-  }
-
-  return { mount, renderTag, removeCard, imageElement, viewerOptions };
+  return { mount, renderTag, removeCard };
 }
