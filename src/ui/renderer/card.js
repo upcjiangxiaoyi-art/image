@@ -1132,5 +1132,6 @@ export function createCard({
     root.append(body);
   }
 
-  return { root, render };
+  /* viewerOptions(resultId)：出图浮标点开时用，和点卡片上的图看到的一样。 */
+  return { root, render, viewerOptions: originalOptions };
 }

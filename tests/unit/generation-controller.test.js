@@ -11,7 +11,7 @@ function setup({ generate, attempt, cancel, resolveTags, preset, compat, setting
     settings: { enabled: true, generationProvider: 'openai', ...settings },
     preset: preset || { id: 'p1', selectedModel: 'gpt-image-2.5-sunburst', defaultQuality: 'high', sendQuality: true },
   });
-  const calls = { generate: [], problems: [], succeeded: 0, errors: [] };
+  const calls = { generate: [], problems: [], succeeded: 0, arrivals: [], errors: [] };
   const persisted = new Map();
   const api = {
     generate: async input => {
@@ -34,7 +34,10 @@ function setup({ generate, attempt, cancel, resolveTags, preset, compat, setting
     store,
     compat: compat || { currentChatId: () => 'chat-1' },
     onProblem: (context, retry, fallback) => calls.problems.push({ context, retry, fallback }),
-    onSucceeded: () => { calls.succeeded += 1; },
+    onSucceeded: (attempt, info) => {
+      calls.succeeded += 1;
+      calls.arrivals.push({ attempt, info });
+    },
     onError: (error, title) => calls.errors.push({ error, title }),
     uuid: () => `manual-${sequence += 1}`,
     pollIntervalMs: 0,
@@ -473,4 +476,57 @@ test('失败卡片上的「换备用线路」；没设备用线路、NovelAI、�
   api.mode = () => 'server';
   assert.equal(await controller.generateWithBackup(tag), undefined);
   assert.equal(calls.generate.length, 1);
+});
+
+/* 2.14.0 出图浮标：画好的那一刻要知道是哪张卡、卡片还在不在这一楼、是不是后台那张、是不是原样返回的旧结果。 */
+test('出图成功时告诉外面：哪张卡、卡片在哪、是不是后台那张、是不是原样返回的旧结果', async () => {
+  const message = { extra: { stImageAtelier: { messageUuid: 'm1', tags: [{ tagId: 'tag-1' }] } }, swipe_id: 0, swipes: ['第一版'], swipe_info: [{ extra: {} }] };
+  const chat = [message];
+  let chatId = 'chat-1';
+  let duringGeneration = () => {};
+  const { store, controller, calls } = setup({
+    compat: { chat: () => chat, currentChatId: () => chatId },
+    generate: async input => {
+      duringGeneration();
+      return { attemptId: input.attemptId, tagId: input.tagId, status: 'succeeded', resultIds: ['r-1'] };
+    },
+  });
+  await controller.generate(tag, 'manual');
+  assert.equal(calls.arrivals.length, 1);
+  assert.equal(calls.arrivals[0].attempt.resultIds[0], 'r-1');
+  assert.deepEqual(calls.arrivals[0].info, { tag, placement: 'active', background: false, replay: false });
+
+  duringGeneration = () => {
+    chatId = 'chat-2';
+    chat.splice(0, 1, { extra: {} });
+  };
+  await controller.generate(tag, 'manual');
+  assert.equal(calls.arrivals[1].info.placement, 'elsewhere', '画的时候切到了别的聊天');
+  chatId = 'chat-1';
+  chat.splice(0, 1, message);
+  duringGeneration = () => {};
+
+  /* 自动生图的 attemptId 是固定的：已经有结果时接口原样返回旧的那张，不算「刚画好」。 */
+  await controller.generate(tag, 'auto');
+  assert.equal(calls.arrivals[2].info.replay, false, '第一次自动画是新的');
+  store.setTag('tag-1', { tagId: 'tag-1', attempts: [{ attemptId: 'auto:tag-1', status: 'succeeded', resultIds: ['r-1'] }], results: [] });
+  await controller.generate(tag, 'auto');
+  assert.equal(calls.arrivals[3].info.replay, true);
+});
+
+test('后台那张画好时，告诉外面它是后台那张', async () => {
+  const gates = [];
+  const { controller, calls } = setup({
+    generate: input => new Promise(resolve => {
+      gates.push(() => resolve({ attemptId: input.attemptId, tagId: input.tagId, status: 'succeeded', resultIds: [`r-${input.attemptId}`] }));
+    }),
+  });
+  const first = controller.generate(tag, 'manual');
+  const second = controller.reroll(tag, 'manual-1');
+  gates[1]();
+  await second;
+  gates[0]();
+  await first;
+  assert.equal(calls.arrivals[0].info.background, false, '后来 roll 的那张在卡片上');
+  assert.equal(calls.arrivals[1].info.background, true);
 });

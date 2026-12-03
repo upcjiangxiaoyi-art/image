@@ -77,3 +77,29 @@ test('一张卡的状态变了只重画那一张；设置变了才全部重画',
   store.setTag('missing', { tagId: 'missing', attempts: [], results: [] });
   assert.deepEqual([...reads], [...afterAll], '不在页面上的标签变了，谁都不重画');
 });
+
+/* 2.14.0 出图浮标要问渲染器两件事：这张卡片在页面上的元素（量它在不在屏幕上）、点开时看图器里放什么。 */
+test('出图浮标用的两个入口：卡片在页面上的元素；和点卡片上的图一样的看图器内容', () => {
+  const { store, renderer, dom } = setup();
+  const card = dom.window.document.querySelector('.stia-card[data-tag-id="tag-1"]');
+  assert.equal(renderer.cardElement('tag-1'), card);
+  assert.equal(renderer.cardElement('没有这张'), null);
+  assert.equal(renderer.viewerOptions('tag-1', 'r-1'), null, '还没有图');
+  store.setTag('tag-1', {
+    tagId: 'tag-1',
+    attempts: [{ attemptId: 'a', status: 'succeeded', model: 'gpt-image-2', promptSnapshot: 'first prompt', resultIds: ['r-1', 'r-2'] }],
+    results: [
+      { resultId: 'r-1', attemptId: 'a', status: 'available' },
+      { resultId: 'r-2', attemptId: 'a', status: 'available' },
+    ],
+  });
+  const options = renderer.viewerOptions('tag-1', 'r-2');
+  assert.equal(options.filename, 'r-2');
+  assert.equal(options.prompt, 'first prompt');
+  assert.deepEqual(options.position(), { index: 1, total: 2 }, '同一张卡的另一张可以在看图器里翻过去');
+  assert.equal(options.neighbor(-1).filename, 'r-1');
+  assert.equal(renderer.viewerOptions('tag-1', '没有这张图'), null);
+  assert.equal(renderer.viewerOptions('没有这张', 'r-1'), null);
+  card.remove();
+  assert.equal(renderer.cardElement('tag-1'), null, '被酒馆从页面上拿掉的不算');
+});

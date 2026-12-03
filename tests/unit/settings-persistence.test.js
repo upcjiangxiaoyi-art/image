@@ -174,6 +174,15 @@ test('总开关即时持久化，独立保存生图参数后立即更新当前�
   await panel.load();
   assert.equal(errorPopup.checked, false, '重新打开设置后保持关闭');
 
+  const arrivalChip = controlFor('出图浮标');
+  assert.equal(arrivalChip.checked, true, '旧设置没有这一项时出图浮标默认开启');
+  arrivalChip.checked = false;
+  arrivalChip.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+  await waitFor(() => settingsPatches.some(patch => patch.enableArrivalChip === false), '出图浮标开关没有立即保存');
+  assert.equal(store.state.settings.enableArrivalChip, false);
+  await panel.load();
+  assert.equal(arrivalChip.checked, false, '重新打开设置后保持关闭');
+
   [...document.querySelectorAll('button')].find(button => button.textContent.includes('测试模型接口')).click();
   await waitFor(() => reportedErrors.length === 1, '测试模型接口失败没有交给报错弹窗');
   assert.equal(reportedErrors[0].title, '测试模型接口失败');

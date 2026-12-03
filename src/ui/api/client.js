@@ -110,6 +110,7 @@ export function createApiClient({
       generationProvider: local.generationProvider,
       themeMode: local.themeMode,
       enableErrorPopup: local.enableErrorPopup,
+      enableArrivalChip: local.enableArrivalChip,
       backupPresetId: local.backupPresetId,
       enableAutoFallback: local.enableAutoFallback,
     };
@@ -123,8 +124,9 @@ export function createApiClient({
     delete remotePatch.executionMode;
     delete remotePatch.generationProvider;
     delete remotePatch.themeMode;
-    /* 报错弹窗、备用线路是浏览器这一端的偏好，和主题一样只存本地。 */
+    /* 报错弹窗、出图浮标、备用线路是浏览器这一端的偏好，和主题一样只存本地。 */
     delete remotePatch.enableErrorPopup;
+    delete remotePatch.enableArrivalChip;
     delete remotePatch.backupPresetId;
     delete remotePatch.enableAutoFallback;
     const remote = Object.keys(remotePatch).length
@@ -136,6 +138,7 @@ export function createApiClient({
       generationProvider: local.generationProvider,
       themeMode: local.themeMode,
       enableErrorPopup: local.enableErrorPopup,
+      enableArrivalChip: local.enableArrivalChip,
       backupPresetId: local.backupPresetId,
       enableAutoFallback: local.enableAutoFallback,
     };

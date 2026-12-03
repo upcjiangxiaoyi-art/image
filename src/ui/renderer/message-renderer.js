@@ -603,5 +603,15 @@ export function createMessageRenderer(dependencies) {
     }
   });
 
-  return { mount, renderTag, removeCard };
+  /* 出图浮标用：这张卡片在页面上的元素（被酒馆拿掉了就是 null），和它某张图在看图器里的内容。 */
+  function cardElement(tagId) {
+    const root = cards.get(tagId)?.root;
+    return root?.isConnected ? root : null;
+  }
+
+  function viewerOptions(tagId, resultId) {
+    return cards.get(tagId)?.viewerOptions?.(resultId) || null;
+  }
+
+  return { mount, renderTag, removeCard, cardElement, viewerOptions };
 }

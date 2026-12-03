@@ -201,6 +201,7 @@ export function buildDiagnostics({
       `智能重试 ${onOff(settings.enableSmartRetry === true)}`,
       `自动换备用线路 ${onOff(settings.enableAutoFallback === true)}`,
       `报错弹窗 ${onOff(settings.enableErrorPopup !== false)}`,
+      `出图浮标 ${onOff(settings.enableArrivalChip !== false)}`,
       `调整后重绘 ${onOff(settings.enablePromptOverrideRegenerate === true)}`,
     ].join(' · '),
   ]);

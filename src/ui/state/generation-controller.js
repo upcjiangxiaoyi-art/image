@@ -22,7 +22,8 @@ function upsertAttempt(attempts = [], attempt) {
    onProblem(context, retry)：每次出结果都会调用，由报错弹窗决定弹不弹；context.placement
    说明出结果时卡片在哪（见 placementOf），context.background 说明之后又 roll 过（这张是后台那张）；
    卡片不在眼前或是后台那张时不带 retry；设了备用线路时，失败还会带 fallback（换备用线路重画）；
-   onSucceeded()：出图成功后（用来触发画廊自动清理）；onError(error, title)：取消失败等。 */
+   onSucceeded(attempt, { tag, placement, background, replay })：出图成功后（触发画廊自动清理、出图浮标）；
+   replay 是自动生图原样返回的旧结果，不是刚画好的；onError(error, title)：取消失败等。 */
 export function createGenerationController({
   api,
   store,
@@ -121,9 +122,13 @@ export function createGenerationController({
        不管卡片上还有没有别的在画。卡片已经不在眼前时不给，重跑只会被当成失效标签跳过；
        后台那张也不给，用户已经换着重新 roll 过了。 */
     const retry = { key: tag.tagId, run: () => generate(tag, 'manual', overrides, { alongside: true }) };
+    /* 出结果时卡片在哪、是不是后台那张（之后又 roll 过）。 */
+    const whereabouts = () => ({
+      placement: placementOf(tag.tagId, chatId),
+      background: newest.get(tag.tagId) !== attemptId,
+    });
     const report = context => {
-      const placement = placementOf(tag.tagId, chatId);
-      const background = newest.get(tag.tagId) !== attemptId;
+      const { placement, background } = whereabouts();
       onProblem(
         { ...context, placement, background },
         placement === 'active' && !background ? retry : undefined,
@@ -161,7 +166,7 @@ export function createGenerationController({
       let completed = attempt;
       if (TERMINAL_STATUSES.has(attempt.status)) await refreshTag(tag.tagId);
       else completed = await waitForAttempt(attempt.attemptId, tag.tagId);
-      if (completed.status === 'succeeded') onSucceeded(completed);
+      if (completed.status === 'succeeded') onSucceeded(completed, { tag, ...whereabouts(), replay });
       if (!replay) report({ attempt: completed, quality });
       return completed;
     } catch (error) {

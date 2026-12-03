@@ -89,7 +89,7 @@ test('图标的样式：默认 16px，转圈的那个只动 transform', async ()
    真机上的验证是：套上一套很夸张的主题前后，卡片里每个元素的计算样式逐项相同。这里看挡它们的那几条规则在不在。 */
 test('不被酒馆主题带歪：会继承的排版整棵树钉死；卡片里的 details、p、pre、图片、按钮定回自己的样子', async () => {
   const styles = await readStyles();
-  const roots = ':is(.stia-card, .stia-panel, .stia-image-viewer, .stia-error-dialog, .stia-prompt-override)';
+  const roots = ':is(.stia-card, .stia-panel, .stia-image-viewer, .stia-error-dialog, .stia-prompt-override, .stia-arrival-chip)';
   for (const selector of [roots, `${roots} *`]) {
     const rule = styles.rule(selector);
     for (const [name, value] of [
@@ -155,4 +155,27 @@ test('2.12.0 四步条的样式：走完的、正在走的、还没到的各不�
   const lists = styles.rule('.stia-card :is(ol, ul, li)');
   assert.equal(lists.get('list-style'), 'none !important');
   assert.equal(lists.get('padding'), '0 !important');
+});
+
+/* 2.14.0 出图浮标：钉在屏幕右下、输入框上面；压在聊天和画笺面板上面，但在看图器、报错弹窗下面。 */
+test('2.14.0 出图浮标的样式：钉在右下角输入框上面，固定深色，叉够大好点，收起时不占地方', async () => {
+  const styles = await readStyles();
+  const chip = styles.rule('.stia-arrival-chip');
+  assert.equal(chip.get('position'), 'fixed !important', '主题挪不动它');
+  assert.equal(chip.get('bottom'), 'var(--stia-chip-bottom, calc(env(safe-area-inset-bottom, 0px) + 96px)) !important');
+  assert.match(chip.get('right'), /^calc\(env\(safe-area-inset-right, 0px\) \+ \d+px\) !important$/);
+  assert.equal(chip.get('left'), 'auto !important');
+  assert.equal(chip.get('top'), 'auto !important');
+  assert.equal(chip.get('transform'), 'none !important');
+  const layer = Number.parseInt(chip.get('z-index'), 10);
+  assert.ok(layer > Number.parseInt(styles.rule('.stia-overlay').get('z-index'), 10), '压在画笺面板上面');
+  assert.ok(layer < Number.parseInt(styles.rule('.stia-prompt-override').get('z-index'), 10), '在弹窗、看图器下面');
+  assert.equal(chip.get('color'), '#fff', '固定深色，不跟主题：压在什么聊天背景上都看得清');
+  assert.equal(styles.rule('.stia-arrival-chip[hidden]').get('display'), 'none !important');
+  assert.equal(styles.rule('.stia-arrival-chip__close').get('width'), '44px', '叉的可点范围够一个指头');
+  const thumb = styles.rule('.stia-arrival-chip__thumb');
+  assert.equal(thumb.get('object-fit'), 'cover');
+  assert.equal(thumb.get('width'), '44px');
+  assert.match(styles.css, /@keyframes stia-chip-in/);
+  assert.match(styles.css, /prefers-reduced-motion: reduce\) \{[^}]*\}?[\s\S]*?\.stia-arrival-chip \{\s*animation: none !important;/);
 });
