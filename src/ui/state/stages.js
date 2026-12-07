@@ -25,7 +25,7 @@ export const STAGE_HINTS = Object.freeze({
   wait: '请求发出去了，在等线路回话。它是在排队还是在画，这边看不到，画完才有回音',
   receive: '线路回话了，正在接收图片',
   download: '线路给的是图片链接，正在下载',
-  save: '图拿到了，正在存进酒馆',
+  save: '图拿到了，正在存进酒馆。这一步是手机往酒馆传图，网慢会久一些；传不上去图也不会丢',
 });
 
 const TERMINAL = new Set(['succeeded', 'failed', 'interrupted', 'cancelled']);

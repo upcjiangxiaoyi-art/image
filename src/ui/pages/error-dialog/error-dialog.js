@@ -81,6 +81,8 @@ function withDetails(message, details) {
 
 /* 标题直接说是哪一类报错，小弹窗扫一眼就知道卡在哪。 */
 function problemTitle({ code, httpStatus, text, fallback }) {
+  /* 存进酒馆这一步出的事排最前：这时候图已经画好了，报错里的 504、quota 说的是酒馆那头，不是线路。 */
+  if (code === 'LOCAL_SAVE_FAILED') return '保存到酒馆失败';
   if (MODERATION_PATTERN.test(text)) return '内容被审核拦截';
   if (code === 'UPSTREAM_TIMEOUT' || TIMEOUT_STATUSES.has(httpStatus)) return '请求超时';
   if (NETWORK_CODES.has(code)) return /下载/.test(text) ? '图片下载失败' : '连不上服务器';
@@ -88,14 +90,13 @@ function problemTitle({ code, httpStatus, text, fallback }) {
   if (code === 'UPSTREAM_RATE_LIMITED') return '请求太频繁，被限流了';
   if (SETUP_CODES.has(code)) return '接口还没配置好';
   if (code === 'IMAGE_DOWNLOAD_FAILED') return '图片下载失败';
-  if (code === 'LOCAL_SAVE_FAILED') return '保存到酒馆失败';
   if (httpStatus >= 500) return '上游服务器出错';
   return fallback;
 }
 
 /* 主线路失败后换备用线路值不值得：
    - manual（弹窗和失败的卡片上给「换备用线路」）：除了审核拦截（换了也照样被拦）和存进酒馆失败
-     （是本地的问题）都给；
+     （是本地的问题，图多半已经画好了，再画一张是再花一次钱）都给；
    - auto（开了「自动换备用线路」时直接换）：明显是这条线路挂了的时候——连不上、上游 5xx、限流、
      密钥或余额有问题、接口没配好；还有线路在画之前就把请求拒了的时候（HTTP 4xx：参数不认、模型没有、
      请求太大……这时候没花钱，换一条线路正合适）。超时不自动换（中转站可能还在画、照样扣钱），
@@ -129,7 +130,8 @@ export function fallbackAdvice({ attempt, error } = {}) {
     title,
     rejected,
     manual: !moderation && code !== 'LOCAL_SAVE_FAILED',
-    auto: !moderation && (CHANNEL_DOWN_TITLES.has(title) || QUOTA_PATTERN.test(message) || rejected),
+    auto: !moderation && code !== 'LOCAL_SAVE_FAILED'
+      && (CHANNEL_DOWN_TITLES.has(title) || QUOTA_PATTERN.test(message) || rejected),
   };
 }
 
@@ -163,9 +165,11 @@ export function describeGenerationProblem({
     );
     const code = attempt?.errorCode || error?.code || '';
     const httpStatus = httpStatusOf(attempt, error);
+    /* 图已经画好、收到了，只是没传进酒馆，留在这台设备上（见 direct-client 的 heldImages）。 */
+    const held = !interrupted && Number(attempt?.heldImages) > 0;
     const title = interrupted
       ? '生成被中断'
-      : problemTitle({ code, httpStatus, text: message, fallback: '生成失败' });
+      : held ? '图画好了，没存进酒馆' : problemTitle({ code, httpStatus, text: message, fallback: '生成失败' });
     const parameterRejected = code === 'UPSTREAM_HTTP_ERROR'
       && [400, 422].includes(httpStatus)
       && title === '生成失败';
@@ -175,8 +179,15 @@ export function describeGenerationProblem({
       message,
       hint: joinLines(
         moved?.failure,
+        /* 卡片已经不在了（回复被重新生成、删掉了）的那种没有地方点「再存一次」，照实说。 */
+        held && placement === 'gone'
+          ? '图画好了、也收到了，留在这台设备上；但它那张卡片已经不在了，没法再存进酒馆。'
+          : '',
+        held && placement !== 'gone'
+          ? `图还在：留在这台设备上了，没有白花钱。${moved ? '回到那张卡片上' : '卡片上'}点「再存一次」就能存进酒馆，不重画、不扣钱；重新生成会再扣一次钱。`
+          : '',
         /* 图是画好了的，只是没存进酒馆；卡片在眼前时它正从线路给的链接显示着。 */
-        !moved && !interrupted && attempt?.remoteImages?.length
+        !held && !moved && !interrupted && attempt?.remoteImages?.length
           ? '图还在：卡片上直接显示着线路给的那张，长按可以存到相册。链接过一阵会失效。'
           : '',
         parameterRejected && isPremiumQuality(quality)
@@ -264,7 +275,8 @@ export function createProblemReporter({ store, getDialog, viewResult }) {
         const problem = describeGenerationProblem(context);
         if (problem?.tone === 'danger') {
           const actions = {};
-          if (retry) actions.retry = retry;
+          /* 图留在这台设备上的那种不给「重新生成」：那是再画一张、再扣一次钱，该点的是卡片上的「再存一次」。 */
+          if (retry && !(Number(context?.attempt?.heldImages) > 0)) actions.retry = retry;
           if (fallback && fallbackAdvice(context).manual) actions.fallback = fallback;
           return { ...problem, ...actions };
         }

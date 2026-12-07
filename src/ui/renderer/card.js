@@ -15,6 +15,13 @@ const STATUS_TEXT = {
   cancelled: '已取消',
 };
 
+/* 正在画的卡片上那行大字。图拿到之后记录的状态一直是 downloading，实际在做什么看走到哪一步：
+   线路给的是链接、真在下载才写「正在下载图片…」；已经在往酒馆传了就写「正在存进酒馆…」。 */
+function activeTitle(attempt) {
+  if (attempt?.stage === 'save') return '正在存进酒馆…';
+  return STATUS_TEXT[attempt?.status] || '处理中';
+}
+
 /* 生成计时：整页只开一个每秒一次的定时器，只改计时那几个字，不重画卡片；
    页面上没有在计时的卡片就停，卡片再渲染时重新开。 */
 const ELAPSED_SELECTOR = '.stia-card__elapsed[data-since]';
@@ -310,6 +317,9 @@ export function createCard({
   let redownloadError = null;
   /* 没存进酒馆、直接从线路给的链接显示的图：按链接留着 <img>（重画卡片不重新加载），打不开的记一笔不再试。 */
   const remoteCache = new Map();
+  /* 留在这台设备上的图（收到了却没存进酒馆的）：地址（blob:）要问 api 现取，取到之前先写一句「正在读取」。
+     按生成记着，重画卡片不重新取。status：loading 正在取 / ready 取到了 / missing 这台设备上没有。 */
+  let heldView = null;
 
   /* 从这次生成开始时算起；同一次生成里状态怎么变都不重新计时。 */
   function elapsedSince(attempt) {
@@ -399,6 +409,35 @@ export function createCard({
     };
   }
 
+  /* 这次生成留在这台设备上的图：没有就是 null。第一次问到时去取，取完重画卡片。 */
+  function heldOf(attempt) {
+    if (attempt?.status !== 'failed' || !(Number(attempt.heldImages) > 0)) {
+      heldView = null;
+      return null;
+    }
+    if (heldView?.attemptId === attempt.attemptId) return heldView;
+    const view = { attemptId: attempt.attemptId, status: 'loading', urls: [] };
+    heldView = view;
+    const settle = urls => {
+      if (heldView !== view) return;
+      view.urls = (Array.isArray(urls) ? urls : []).filter(value => typeof value === 'string' && value);
+      view.status = view.urls.length ? 'ready' : 'missing';
+      render();
+    };
+    if (typeof api?.heldImageUrls !== 'function') {
+      view.status = 'missing';
+      return view;
+    }
+    let pending;
+    try {
+      pending = Promise.resolve(api.heldImageUrls(attempt.attemptId));
+    } catch (error) {
+      pending = Promise.reject(error);
+    }
+    pending.then(settle, () => settle([]));
+    return view;
+  }
+
   /* 这次生成里线路给的图片链接（图画好了却没存进酒馆时记下的）。只认 http / https，最多 4 个。 */
   function remoteImagesOf(attempt) {
     if (attempt?.status !== 'failed' || !Array.isArray(attempt.remoteImages)) return [];
@@ -409,7 +448,8 @@ export function createCard({
 
   /* 从链接直接显示的那几张：<img> 不受浏览器「不许脚本跨站下载」的限制，下载不了的图照样显示得出来，
      长按就能存到相册。不带来源页地址（有的图床看到别的网站来要图会拒绝）。打不开就换成一句话。 */
-  function remoteMedia(links, prompt, onBroken) {
+  /* held：这些地址是留在这台设备上的图（blob:），不是线路的链接——查看器里可以「分享、保存」。 */
+  function remoteMedia(links, prompt, onBroken, { held = false, filename = '' } = {}) {
     const media = document.createElement('div');
     media.className = 'stia-card__media stia-card__media--remote';
     for (const key of remoteCache.keys()) {
@@ -425,33 +465,43 @@ export function createCard({
         image.decoding = 'async';
         image.alt = String(prompt || '').slice(0, 120);
         image.src = link;
-        makeImageSaveable(image, () => openImageViewer({
-          src: link,
-          alt: image.alt,
-          prompt,
-          meta: '线路给的临时链接，没存进酒馆 · 长按图片存到相册',
-          remote: true,
-        }));
+        makeImageSaveable(image, () => openImageViewer(held
+          ? {
+            src: link,
+            alt: image.alt,
+            filename,
+            prompt,
+            meta: '还没存进酒馆，留在这台设备上 · 长按图片存到相册',
+          }
+          : {
+            src: link,
+            alt: image.alt,
+            prompt,
+            meta: '线路给的临时链接，没存进酒馆 · 长按图片存到相册',
+            remote: true,
+          }));
         entry = { image, broken: false };
         const current = entry;
         image.addEventListener('error', () => {
           current.broken = true;
-          if (image.isConnected) image.replaceWith(brokenNote());
+          if (image.isConnected) image.replaceWith(brokenNote(held));
           current.onBroken?.();
         }, { once: true });
         remoteCache.set(link, entry);
       }
       /* 图片元素是留着重用的，卡片重画后说明那行字是新的：每次都换成这一次的回调。 */
       entry.onBroken = onBroken;
-      media.append(entry.broken ? brokenNote() : entry.image);
+      media.append(entry.broken ? brokenNote(held) : entry.image);
     }
     return media;
   }
 
-  function brokenNote() {
+  function brokenNote(held = false) {
     const note = document.createElement('p');
     note.className = 'stia-card__remote-broken';
-    note.textContent = '这个链接现在打不开：可能已经过期，或者这台设备连不上放图的那台主机。可以点下面的键在新标签页里再试一次。';
+    note.textContent = held
+      ? '留在这台设备上的这张图现在显示不出来。图没有丢：直接点「再存一次」，或者刷新页面再看。'
+      : '这个链接现在打不开：可能已经过期，或者这台设备连不上放图的那台主机。可以点下面的键在新标签页里再试一次。';
     return note;
   }
 
@@ -802,6 +852,7 @@ export function createCard({
       ? (!shown || ACTIVE_STATUSES.has(attempt?.status))
       : chooser && (chooser.attemptId !== attempt?.attemptId || !ACTIVE_STATUSES.has(attempt?.status));
     if (chooserStale) chooser = null;
+    const held = heldOf(attempt);
     const signature = JSON.stringify([
       attempt?.attemptId, attempt?.status, attempt?.requestMode, attempt?.statusMessage,
       attempt?.model, attempt?.provider, attempt?.errorMessage, attempt?.remoteImages, attempt?.stage, size,
@@ -813,6 +864,7 @@ export function createCard({
       canSwitch && [choices.kind, choices.activeId, choices.busy === true, choices.items, switching],
       canBackup && [backup.activeId, backup.busy === true, backup.items, switchingBackup],
       redownloadingId, redownloadError,
+      held && [held.attemptId, held.status, held.urls],
     ]);
     if (signature === lastSignature) {
       /* 卡片被摘下又放回（酒馆重建这一层）时计时可能停了，顺手续上。 */
@@ -837,7 +889,7 @@ export function createCard({
         isAutoQueue ? 'clock' : 'spinner',
         isAutoQueue
           ? '自动排队中'
-          : (isRegenerating ? '正在重新生成…' : (STATUS_TEXT[attempt.status] || '处理中')),
+          : (isRegenerating ? '正在重新生成…' : activeTitle(attempt)),
         isAutoQueue
           ? '等待当前生成任务完成'
           : (attempt.statusMessage || `${attempt.model || '当前模型'} · ${size || '默认尺寸'}`),
@@ -992,15 +1044,77 @@ export function createCard({
     body.className = 'stia-card__body';
     if (attempt && ['failed', 'interrupted', 'cancelled'].includes(attempt.status)) {
       root.classList.add('stia-card--failed');
-      /* 图画好了却没存进酒馆（线路只给了链接、下载不了）：钱已经花了，图直接从链接显示出来，能长按存走。 */
-      const remote = remoteImagesOf(attempt);
+      /* 图画好了却没存进酒馆：钱已经花了，图不能丢。两种来路——
+         - 留在这台设备上的（收到了、没传进酒馆）：直接显示，「再存一次」把它传进酒馆；
+         - 线路给的链接（下载不了）：从链接显示，「再下载一次」。设备上那份取不到时也退回这个。 */
+      const links = remoteImagesOf(attempt);
+      const keptHere = held?.status === 'ready';
+      const remote = keptHere ? held.urls : (held?.status === 'loading' ? [] : links);
       const actions = document.createElement('div');
       actions.className = 'stia-actions stia-actions--fill';
-      if (remote.length) {
+      const canRedownload = typeof onRedownload === 'function';
+      /* 先试不花钱的：把这次生成的图再存（再下载）一次。成了由外面把这张卡片的记录刷新成成功。 */
+      const againButton = (idle, busyText, failure) => {
+        const busy = redownloadingId === attempt.attemptId;
+        const again = button(busy ? busyText : idle, 'stia-button--primary', () => {
+          if (redownloadingId) return;
+          const attemptId = attempt.attemptId;
+          redownloadingId = attemptId;
+          redownloadError = null;
+          let run;
+          try {
+            run = Promise.resolve(onRedownload(tag, attemptId));
+          } catch (error) {
+            run = Promise.reject(error);
+          }
+          render();
+          run
+            .catch(error => {
+              redownloadError = { attemptId, message: error?.message || failure };
+            })
+            .then(() => {
+              redownloadingId = null;
+              render();
+            });
+        }, 'download');
+        again.disabled = busy;
+        return again;
+      };
+      const reasonDetails = () => {
+        const why = document.createElement('details');
+        why.className = 'stia-card__salvage-reason';
+        const summary = document.createElement('summary');
+        summary.textContent = '为什么没存进酒馆';
+        const text = document.createElement('p');
+        text.textContent = attempt.errorMessage || '下载不了线路给的图片';
+        why.append(summary, text);
+        return why;
+      };
+      const failedAgainNote = lead => {
+        if (redownloadError?.attemptId !== attempt.attemptId) return null;
+        const failedAgain = document.createElement('p');
+        failedAgain.className = 'stia-card__redownload-error';
+        failedAgain.textContent = `${lead}：${redownloadError.message}`;
+        return failedAgain;
+      };
+      if (held && (keptHere || held.status === 'loading' || !links.length)) {
+        root.classList.add('stia-card--salvaged');
+        const free = canRedownload ? '网好一点点「再存一次」，不重画、不扣钱；' : '';
+        const subtitle = keptHere
+          ? `图已经画好、也收到了，只是没传进酒馆，现在留在这台设备上。${free}长按图片也能直接存到相册。再画一张会再扣一次钱。`
+          : held.status === 'loading'
+            ? '正在读取留在这台设备上的图…'
+            : '图画好了，但它留在出图的那台设备上，这台设备上没有（换了设备、清过网站数据，或者放了超过一周）。回到那台设备可以「再存一次」；在这里只能再画一张，会再扣一次钱。';
+        if (keptHere) root.append(remoteMedia(remote, actualPrompt, () => {}, { held: true, filename: attempt.attemptId }));
+        body.append(statusHeading('alert', '图画好了，没能存进酒馆', subtitle, 'is-warning'));
+        body.append(reasonDetails());
+        const note = failedAgainNote('还是没存进去');
+        if (note) body.append(note);
+        if (keptHere && canRedownload) actions.append(againButton('再存一次', '正在存进酒馆…', '没存进去'));
+      } else if (remote.length) {
         root.classList.add('stia-card--salvaged');
         const heading = statusHeading('alert', '图画好了，没能存进酒馆', ' ', 'is-warning');
         const subtitle = heading.querySelector('small');
-        const canRedownload = typeof onRedownload === 'function';
         const free = canRedownload ? '「再下载一次」不重画、不扣钱；' : '';
         /* 图加载不出来是过后才知道的（链接过期了、这台设备连不上那台主机）：说明跟着改，别还写着「上面这张」。 */
         const describe = () => {
@@ -1011,47 +1125,10 @@ export function createCard({
         root.append(remoteMedia(remote, actualPrompt, describe));
         describe();
         body.append(heading);
-        const why = document.createElement('details');
-        why.className = 'stia-card__salvage-reason';
-        const summary = document.createElement('summary');
-        summary.textContent = '为什么没存进酒馆';
-        const text = document.createElement('p');
-        text.textContent = attempt.errorMessage || '下载不了线路给的图片';
-        why.append(summary, text);
-        body.append(why);
-        if (redownloadError?.attemptId === attempt.attemptId) {
-          const failedAgain = document.createElement('p');
-          failedAgain.className = 'stia-card__redownload-error';
-          failedAgain.textContent = `还是没下载下来：${redownloadError.message}`;
-          body.append(failedAgain);
-        }
-        /* 先试不花钱的：用记下的链接再下载一次。下载超时、网络断了一下的这样就能救回来。 */
-        if (canRedownload) {
-          const busy = redownloadingId === attempt.attemptId;
-          const again = button(busy ? '正在下载…' : '再下载一次', 'stia-button--primary', () => {
-            if (redownloadingId) return;
-            const attemptId = attempt.attemptId;
-            redownloadingId = attemptId;
-            redownloadError = null;
-            let run;
-            try {
-              run = Promise.resolve(onRedownload(tag, attemptId));
-            } catch (error) {
-              run = Promise.reject(error);
-            }
-            render();
-            run
-              .catch(error => {
-                redownloadError = { attemptId, message: error?.message || '下载失败' };
-              })
-              .then(() => {
-                redownloadingId = null;
-                render();
-              });
-          }, 'download');
-          again.disabled = busy;
-          actions.append(again);
-        }
+        body.append(reasonDetails());
+        const note = failedAgainNote('还是没下载下来');
+        if (note) body.append(note);
+        if (canRedownload) actions.append(againButton('再下载一次', '正在下载…', '下载失败'));
         remote.forEach((link, index) => {
           const open = document.createElement('a');
           open.className = 'stia-button';
@@ -1074,7 +1151,8 @@ export function createCard({
       }
       const broken = brokenLine(attempt);
       if (broken) body.append(broken);
-      actions.append(button(remote.length ? '重新画一张' : '重试', remote.length ? '' : 'stia-button--danger-soft', () => {
+      const salvaged = Boolean(held) || remote.length > 0;
+      actions.append(button(salvaged ? '重新画一张' : '重试', salvaged ? '' : 'stia-button--danger-soft', () => {
         void Promise.resolve(onGenerate(tag, 'manual')).catch(() => {});
       }, 'refresh'));
       if (canUseBackup) {

@@ -176,3 +176,23 @@ test('2.12.0 诊断信息里每次生成多一行「步骤」：每一步花了�
     '   步骤：发请求 0 秒 → 等线路（还在这一步）',
   ]);
 });
+
+test('2.15.0 诊断信息里写着有几张图留在这台设备上、多大、多久了；某次生成留了图也标出来；没有就写没有，老接口没给就不写这一块', () => {
+  const text = buildDiagnostics(fixture({
+    heldImages: [
+      { count: 1, byteSize: 3_250_000, at: NOW.getTime() - 2 * HOUR },
+      { count: 2, byteSize: 6_100_000, at: NOW.getTime() - 30 * HOUR },
+    ],
+    attempts: [{
+      attemptId: 'a9', status: 'failed', requestMode: 'manual', provider: 'openai', presetNameSnapshot: '港', model: 'gpt-image-2.5-sunburst',
+      parameters: { size: '1024x1792' }, createdAt: '2026-11-18T06:01:10.000Z', completedAt: '2026-11-18T06:03:10.000Z',
+      errorCode: 'LOCAL_SAVE_FAILED', errorMessage: '图已经拿到，但没能传进酒馆', heldImages: 1,
+    }],
+  }));
+  assert.match(text, /【留在这台设备上的图】\n2 次生成、共 3 张，约 8\.9 MB/);
+  assert.match(text, /1 张 · 3\.1 MB · 2 小时前/);
+  assert.match(text, /2 张 · 5\.8 MB · 1 天前/);
+  assert.match(text, /图留在设备上 1 张/);
+  assert.match(buildDiagnostics(fixture({ heldImages: [] })), /【留在这台设备上的图】\n没有/);
+  assert.equal(buildDiagnostics(fixture()).includes('留在这台设备上的图'), false);
+});

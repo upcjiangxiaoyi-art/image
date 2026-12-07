@@ -1684,3 +1684,141 @@ test('2.13.0 图没存进酒馆的卡片上有「再下载一次」：不重画�
   assert.equal([...plain.root.querySelectorAll('button')].some(node => node.textContent === '再下载一次'), false);
   assert.equal(/再下载一次/.test(plain.root.textContent), false);
 });
+
+/* 2.15.0 存酒馆这一步：正在传的时候照实说，传不上去的图留在这台设备上、卡片照样显示、能再存一次。 */
+async function withDom(t) {
+  const { JSDOM } = await import('jsdom');
+  const dom = new JSDOM('<!doctype html><html><body></body></html>');
+  const previous = { document: globalThis.document, window: globalThis.window };
+  globalThis.document = dom.window.document;
+  globalThis.window = dom.window;
+  t.after(() => {
+    globalThis.document = previous.document;
+    globalThis.window = previous.window;
+    dom.window.close();
+  });
+  return dom;
+}
+
+test('2.15.0 图拿到了、正在传进酒馆时，卡片上写「正在存进酒馆…」，不再写「正在下载图片…」；正在再传的那句话写在下面', async t => {
+  await withDom(t);
+  const active = extra => ({ attemptId: 'g1', status: 'downloading', requestMode: 'manual', provider: 'openai', model: 'm', createdAt: new Date().toISOString(), ...extra });
+  let state = { tag: {}, attempts: [active({ stage: 'save' })], results: [] };
+  const card = createCard({
+    tag: { tagId: 'tag-1', prompt: 'a cat' },
+    api: { fileUrl: id => `/user/images/${id}.png` },
+    getState: () => state,
+    onGenerate() {},
+    onOpenGallery() {},
+    onCancel() {},
+  });
+  const show = attempt => { state = { tag: {}, attempts: [attempt], results: [] }; card.render(); };
+  const title = () => card.root.querySelector('.stia-card__status strong').textContent;
+  card.render();
+  assert.equal(title(), '正在存进酒馆…');
+  assert.match(card.root.querySelector('.stia-card__step-hint').textContent, /传不上去图也不会丢/);
+  show(active({ stage: 'save', statusMessage: '图已经拿到，传进酒馆时网断了一下，正在再传（第 2 遍，最多 3 遍）…' }));
+  assert.equal(title(), '正在存进酒馆…');
+  assert.match(card.root.querySelector('.stia-card__status small').textContent, /正在再传（第 2 遍/);
+  show(active({ stage: 'download' }));
+  assert.equal(title(), '正在下载图片…', '线路给的是链接、真在下载时照旧');
+  show(active({ status: 'generating', stage: 'wait' }));
+  assert.equal(title(), '正在生成…');
+});
+
+test('2.15.0 图留在这台设备上的卡片：把图显示出来，有「再存一次」，不重画；没存成把原因写在卡片上；这台设备上没有时说清图在哪', async t => {
+  await withDom(t);
+  const held = { a1: ['blob:held-1'] };
+  const asked = [];
+  const calls = [];
+  const generated = [];
+  let outcome = null;
+  let finish;
+  let state;
+  const failed = extra => ({ attemptId: 'a1', status: 'failed', provider: 'openai', errorCode: 'LOCAL_SAVE_FAILED', errorMessage: '图已经拿到，但没能传进酒馆：Load failed', heldImages: 1, stage: 'save', ...extra });
+  const make = (api = {}) => createCard({
+    tag: { tagId: 'tag-1', prompt: 'a cat' },
+    api: {
+      fileUrl: id => `/user/images/${id}.png`,
+      heldImageUrls: async attemptId => { asked.push(attemptId); return held[attemptId] || []; },
+      ...api,
+    },
+    getState: () => state,
+    onGenerate: () => { generated.push(1); },
+    onOpenGallery() {},
+    onCancel() {},
+    onRedownload: (tag, attemptId) => {
+      calls.push([tag.tagId, attemptId]);
+      return new Promise((resolve, reject) => { finish = () => (outcome instanceof Error ? reject(outcome) : resolve(outcome)); });
+    },
+  });
+  const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+  const labelsOf = card => [...card.root.querySelectorAll('.stia-actions > *')].map(node => node.textContent);
+  const subtitleOf = card => card.root.querySelector('.stia-card__status small').textContent;
+
+  state = { tag: {}, attempts: [failed()], results: [] };
+  const card = make();
+  card.render();
+  /* 图要从设备的存储里现取：取到之前先说一声，不是空着。 */
+  assert.equal(card.root.querySelector('.stia-card__status strong').textContent, '图画好了，没能存进酒馆');
+  assert.match(subtitleOf(card), /正在读取留在这台设备上的图/);
+  await settle();
+  const image = card.root.querySelector('img.stia-card__image');
+  assert.equal(image.getAttribute('src'), 'blob:held-1');
+  assert.ok(card.root.classList.contains('stia-card--salvaged'));
+  assert.match(subtitleOf(card), /留在这台设备上/);
+  assert.match(subtitleOf(card), /「再存一次」，不重画、不扣钱/);
+  assert.match(subtitleOf(card), /再画一张会再扣一次钱/);
+  assert.deepEqual(labelsOf(card), ['再存一次', '重新画一张'], '排第一个：先试不花钱的');
+  assert.equal(card.root.querySelector('.stia-card__salvage-reason p').textContent, '图已经拿到，但没能传进酒馆：Load failed');
+  const again = () => [...card.root.querySelectorAll('button')].find(node => /再存一次|正在存进酒馆/.test(node.textContent));
+  assert.ok(again().classList.contains('stia-button--primary'));
+
+  /* 别的卡片有动静、这张重画：不重新取、不换 <img>（不闪）。 */
+  card.render();
+  state = { tag: {}, attempts: [failed()], results: [] };
+  card.render();
+  assert.deepEqual(asked, ['a1']);
+  assert.equal(card.root.querySelector('img.stia-card__image'), image);
+
+  again().click();
+  assert.deepEqual(calls, [['tag-1', 'a1']]);
+  assert.equal(again().textContent, '正在存进酒馆…');
+  assert.equal(again().disabled, true);
+  again().click();
+  assert.equal(calls.length, 1, '正在存的时候再点没用');
+  assert.equal(generated.length, 0, '没有重画');
+  outcome = Object.assign(new Error('连不上酒馆'), { code: 'LOCAL_SAVE_FAILED' });
+  finish();
+  await settle();
+  assert.equal(again().textContent, '再存一次');
+  assert.equal(again().disabled, false);
+  assert.match(card.root.querySelector('.stia-card__redownload-error').textContent, /还是没存进去：连不上酒馆/);
+  assert.equal(card.root.querySelector('img.stia-card__image'), image, '图还在卡片上');
+
+  /* 换了一台设备（或设备上那份没了）：记录还说有图留着，这台设备上取不到。 */
+  state = { tag: {}, attempts: [failed({ attemptId: 'b1' })], results: [] };
+  const elsewhere = make();
+  elsewhere.render();
+  await settle();
+  assert.equal(elsewhere.root.querySelector('img'), null);
+  assert.match(subtitleOf(elsewhere), /这台设备上没有/);
+  assert.deepEqual(labelsOf(elsewhere), ['重新画一张'], '没有图可存，不给「再存一次」');
+
+  /* 这台设备上没有，但线路当时给过链接：退回从链接显示、再下载。 */
+  state = { tag: {}, attempts: [failed({ attemptId: 'c1', remoteImages: ['https://img.cdn.example/a.png'] })], results: [] };
+  const linked = make();
+  linked.render();
+  await settle();
+  assert.equal(linked.root.querySelector('img.stia-card__image').getAttribute('src'), 'https://img.cdn.example/a.png');
+  assert.deepEqual(labelsOf(linked), ['再下载一次', '打开图片链接', '重新画一张']);
+
+  /* 取的时候出错、接口上没有这个功能：都当这台设备上没有，不卡在「正在读取」。 */
+  state = { tag: {}, attempts: [failed({ attemptId: 'd1' })], results: [] };
+  for (const api of [{ heldImageUrls: async () => { throw new Error('读不出'); } }, { heldImageUrls: undefined }]) {
+    const broken = make(api);
+    broken.render();
+    await settle();
+    assert.match(subtitleOf(broken), /这台设备上没有/);
+  }
+});

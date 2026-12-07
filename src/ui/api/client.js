@@ -238,6 +238,8 @@ export function createApiClient({
     diagnostics: options => direct.diagnostics(options),
     /* 图没存进酒馆时用记下的链接再下载一次：图片存在酒馆这一端，走直连这份。 */
     redownload: attemptId => direct.redownload(attemptId),
+    /* 留在这台设备上的图（收到了却没传进酒馆的）给卡片显示用的地址；没有就是空的。 */
+    heldImageUrls: attemptId => direct.heldImageUrls(attemptId),
     /* 画廊「只看这个聊天」：当前聊天用到的 messageUuid / tagId 和聊天名。 */
     chatScope: () => chatScope(compat.chat(), compat.currentChatId()),
     /* 画廊「跳到所在楼层」：在当前聊天里找这张图所在的楼，滚过去。

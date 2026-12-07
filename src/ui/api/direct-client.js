@@ -57,6 +57,7 @@ import {
 } from '../state/tag-storage.js';
 import { chatTagsFootprint, describeFootprint, warnIfHeavy } from '../state/tag-footprint.js';
 import { createLineMemory, deviceStorage } from './line-memory.js';
+import { createHeldImages } from './held-images.js';
 
 const LEGACY_API_KEY_STORAGE = 'stImageAtelier.directApiKey.v1';
 const API_KEY_STORAGE_PREFIX = 'stImageAtelier.directApiKey.v2:';
@@ -312,6 +313,31 @@ function maskKey(value) {
 /* 出图后缩略图晚 2 秒再做：那一瞬间酒馆要存聊天、要重画，别再挤一件事进去。 */
 const THUMBNAIL_DELAY_MS = 2000;
 
+/* 存酒馆这一步（手机把图传给酒馆）没成，隔多久再传：一共传 1 + 这里的个数 遍。
+   只多传两遍：一张图几 MB，网真的不行时传再多遍也是白费流量，图反正已经留在设备上了。 */
+export const SAVE_RETRY_DELAYS_MS = Object.freeze([2000, 5000]);
+/* 值得再传一遍的：根本没连上（0）、网关临时出错或超时。酒馆明确拒收的（400、413、500…）再传也一样。 */
+const TRANSIENT_SAVE_STATUSES = new Set([0, 408, 429, 502, 503, 504, 520, 521, 522, 523, 524]);
+
+/* 等 ms 毫秒；中途取消了就当场停。 */
+function pause(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason || new Error('cancelled'));
+      return;
+    }
+    const stop = () => {
+      clearTimeout(timer);
+      reject(signal.reason || new Error('cancelled'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', stop);
+      resolve();
+    }, Math.max(0, Number(ms) || 0));
+    signal?.addEventListener('abort', stop, { once: true });
+  });
+}
+
 function normalizePath(value) {
   const path = String(value || '');
   if (!path || /^(?:https?:|data:|blob:)/i.test(path) || path.startsWith('/')) return path;
@@ -348,6 +374,10 @@ export function createDirectApiClient({
   lineMemoryStorage = deviceStorage(),
   /* 现在几点（毫秒）；测试里拨钟用。 */
   nowMs = () => Date.now(),
+  /* 留在这台设备上的图（收到了却没存进酒馆的）：默认放这台设备的 IndexedDB，见 held-images.js。 */
+  heldImages = createHeldImages(),
+  /* 存酒馆没成，隔多久再传；测试里不等。 */
+  saveRetryDelaysMs = SAVE_RETRY_DELAYS_MS,
 }) {
   const { namespace, legacyGallery } = ensureNamespace(extensionSettings);
   const metadataStore = galleryStore || createSillyTavernGalleryMetadataStore(compat);
@@ -750,18 +780,129 @@ export function createDirectApiClient({
     return pending;
   }
 
-  async function requestSt(path, body) {
-    const response = await fetch(path, {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: compat.headers(),
-      body: JSON.stringify(body),
-    });
+  /* 往酒馆发一个请求。连不上（手机网断了、太慢被浏览器掐掉）时浏览器只抛一句 Load failed / Failed to fetch：
+     包成「存进酒馆失败」（status 0 = 根本没连上），不然会被当成上游出错。带了 signal 的可以中途取消。 */
+  async function requestSt(path, body, { signal } = {}) {
+    let response;
+    try {
+      response = await fetch(path, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: compat.headers(),
+        body: JSON.stringify(body),
+        ...(signal ? { signal } : {}),
+      });
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      throw new DirectError('LOCAL_SAVE_FAILED', error?.message || 'Failed to fetch', 0, true, '连不上酒馆');
+    }
     const payload = await response.json().catch(() => null);
     if (!response.ok) {
       throw new DirectError('LOCAL_SAVE_FAILED', payload?.error || `HTTP ${response.status}`, response.status);
     }
     return payload;
+  }
+
+  /* 把一张图传进酒馆。这一步是手机往酒馆传，最吃上行网速、最容易断：断了、网关临时出错就隔一会儿再传。
+     文件名不变，酒馆里覆盖同一个文件，重传不会多出一张。取消了当场停；酒馆明确拒收的不重传。
+     onRetry({ round, total })：要传第几遍了、一共最多几遍。 */
+  async function uploadImage(body, { signal, onRetry } = {}) {
+    const total = saveRetryDelaysMs.length + 1;
+    for (let round = 1; ; round += 1) {
+      try {
+        const uploaded = await requestSt('/api/images/upload', body, { signal });
+        if (typeof uploaded?.path !== 'string' || !uploaded.path) {
+          throw new DirectError('LOCAL_SAVE_FAILED', '酒馆回了话，但没给图片路径', 200);
+        }
+        return uploaded;
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        const transient = error instanceof DirectError && TRANSIENT_SAVE_STATUSES.has(error.status);
+        if (!transient) throw error;
+        if (round >= total) {
+          throw new DirectError(
+            'LOCAL_SAVE_FAILED',
+            error.details,
+            error.status,
+            true,
+            `图已经拿到，但没能传进酒馆（传了 ${round} 遍都没成，多半是这会儿网不稳）`,
+          );
+        }
+        await onRetry?.({ round: round + 1, total });
+        await pause(saveRetryDelaysMs[round - 1], signal);
+      }
+    }
+  }
+
+  /* ---------- 留在这台设备上的图 ---------- */
+  /* 这次生成到手的图：[{ bytes, mimeType }]。字节齐全、认得出格式的才算；有一张拿不出来就整个不留，
+     免得「再存一次」只存回一部分（线路给的是链接、还没下载的那几张就拿不出来）。 */
+  function holdableImages(sources) {
+    const images = [];
+    for (const source of sources || []) {
+      let bytes = source?.bytes instanceof Uint8Array ? source.bytes : null;
+      if (!bytes && source?.sourceType === 'base64' && source.value) {
+        try {
+          bytes = base64ToBytes(inspectBase64Image(source.value).image);
+        } catch {
+          bytes = null;
+        }
+      }
+      const type = bytes ? detectImageType(bytes) : null;
+      if (!type) return [];
+      images.push({ bytes, mimeType: type.mimeType });
+    }
+    return images;
+  }
+
+  /* 这次生成有几张图留在这台设备上（只读清单，不读图）。 */
+  async function heldCount(attemptId) {
+    try {
+      return (await heldImages.summary()).find(item => item.attemptId === attemptId)?.count || 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  /* 卡片显示留在设备上的图用的地址（blob:）。同一次生成只造一份；存进酒馆了、清掉时收回。
+     只留最近两次生成的：一张图几 MB，手机内存紧。被收回的那张卡片再画时会重新要一份。 */
+  const heldUrls = new Map();
+  const MAX_HELD_URL_SETS = 2;
+
+  async function revokeHeldUrls(attemptId) {
+    const pending = heldUrls.get(attemptId);
+    if (!pending) return;
+    heldUrls.delete(attemptId);
+    for (const url of await pending.catch(() => [])) {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // 收不回就算了。
+      }
+    }
+  }
+
+  function heldImageUrls(attemptId) {
+    if (!attemptId) return Promise.resolve([]);
+    if (heldUrls.has(attemptId)) return heldUrls.get(attemptId).then(urls => [...urls], () => []);
+    const pending = Promise.resolve()
+      .then(() => heldImages.get(attemptId))
+      .then(images => images.map(image => URL.createObjectURL(new Blob([image.bytes], { type: image.mimeType }))));
+    heldUrls.set(attemptId, pending);
+    const forget = () => {
+      if (heldUrls.get(attemptId) === pending) heldUrls.delete(attemptId);
+    };
+    pending.then(urls => { if (!urls.length) forget(); }, forget);
+    for (const stale of [...heldUrls.keys()].slice(0, Math.max(0, heldUrls.size - MAX_HELD_URL_SETS))) {
+      void revokeHeldUrls(stale);
+    }
+    return pending.then(urls => [...urls], () => []);
+  }
+
+  /* 用不着了（存进酒馆了、卡片删了）：地址收回，设备上那份清掉。 */
+  async function releaseHeld(attemptId) {
+    await revokeHeldUrls(attemptId);
+    await heldImages.remove(attemptId);
   }
 
   /* 上游这次回的图片链接里能直接显示的那些：只收 http / https，去重，最多 4 个。
@@ -859,13 +1000,19 @@ export function createDirectApiClient({
     return { image: clean, byteLength: Math.floor((clean.length * 3) / 4) - padding, type: detectImageType(head) };
   }
 
-  async function saveSource(source, input, attempt, signal, inline = '', enter = () => {}) {
+  /* hooks：enter(步骤名) 走到哪一步了；beforeSave() 图片字节到手、马上要传了；onRetry 见 uploadImage。 */
+  async function saveSource(source, input, attempt, signal, inline = '', { enter = () => {}, beforeSave = () => {}, onRetry } = {}) {
     let payload;
-    if (source.sourceType === 'base64') {
+    if (source.bytes instanceof Uint8Array) {
+      /* 留在设备上的图再存一次：字节是现成的。 */
+      payload = { image: '', bytes: source.bytes, byteLength: source.bytes.byteLength, type: detectImageType(source.bytes) };
+    } else if (source.sourceType === 'base64') {
       payload = inspectBase64Image(source.value);
     } else {
       enter('download');
       const bytes = await bytesFromSource(source, signal, inline);
+      /* 下好的字节记在来源上：传不进酒馆时把它留在设备上，不用再下载一遍。 */
+      source.bytes = bytes;
       payload = { image: '', bytes, byteLength: bytes.byteLength, type: detectImageType(bytes) };
     }
     if (payload.byteLength > namespace.settings.maxImageBytes) {
@@ -875,15 +1022,16 @@ export function createDirectApiClient({
     if (!type) throw new DirectError('UPSTREAM_RESPONSE_INVALID', '仅支持 PNG、JPEG、WebP');
     const resultId = uuid();
     enter('save');
-    const uploaded = await requestSt('/api/images/upload', {
+    beforeSave();
+    const uploaded = await uploadImage({
       image: payload.image || bytesToBase64(payload.bytes),
       format: type.extension,
       ch_name: 'st-image-atelier',
       filename: resultId,
-    });
-    /* 传完就把图片数据的引用放掉，换成路径。 */
+    }, { signal, onRetry });
+    /* 传完就把这份请求数据放掉。来源里的图片数据留到这次生成收尾（generate 的 finally）：
+       后面哪一张没传上去，要把这次生成的图整份留在设备上。 */
     payload = null;
-    source.value = null;
     /* 画廊记录是这张图的唯一一份完整元数据：卡片下方的预设、画质、尺寸、用时都从这里拿，
        生成记录被清掉以后照样能显示。 */
     return {
@@ -1261,11 +1409,28 @@ export function createDirectApiClient({
         /* 记录停在「生成中」、这个页面上又没有在跑：多半是画到一半被滑走、切走聊天或刷新了
            页面。图已经存进画廊的，接回卡片上；画廊里没有才算中断。 */
         const recovered = resultsOfAttempt(attempt.attemptId);
+        /* 画廊里没有，但图已经到手、留在这台设备上了（传酒馆传到一半页面没了）：不算中断，算没存进酒馆，
+           卡片上照样看得到图，「再存一次」就行。 */
+        const kept = recovered.length ? 0 : await heldCount(attempt.attemptId);
+        if (controllers.has(attempt.attemptId) || !ACTIVE_STATUSES.has(attempt.status)) continue;
         if (recovered.length) {
           attempt.status = 'succeeded';
           attempt.statusMessage = null;
           attempt.resultIds = recovered.map(result => result.resultId);
           attempt.completedAt = recovered.at(-1).createdAt || now();
+          releaseHeld(attempt.attemptId).catch(() => {});
+        } else if (kept > 0) {
+          attempt.status = 'failed';
+          attempt.statusMessage = null;
+          attempt.errorCode = 'LOCAL_SAVE_FAILED';
+          attempt.errorMessage = '图已经拿到，存进酒馆时页面被关掉或重新载入了';
+          attempt.heldImages = kept;
+          /* 落盘的那份多半还停在最开始那一步（中间的进度只在内存里）：照实改成断在存酒馆。 */
+          if (attempt.stage !== 'save') {
+            attempt.stage = 'save';
+            delete attempt.stageLog;
+          }
+          attempt.completedAt = now();
         } else {
           attempt.status = 'interrupted';
           attempt.errorCode = 'ATTEMPT_INTERRUPTED';
@@ -1476,6 +1641,30 @@ export function createDirectApiClient({
     let sources = null;
     /* 这次请求有没有要求把图片本身传回来（见 downloadAdvice）；存的时候出了错，收尾也要用。 */
     let inline = '';
+    /* 图一到手就先在这台设备上留一份（不等它，传酒馆照常进行），存进酒馆以后再清掉。
+       钱已经花了：传不上去、传到一半被取消、页面被系统重新载入（手机切到后台常这样），图都不能丢。
+       字节还不齐（线路给的是链接、还没下载完）时返回 null，之后再叫一次。 */
+    let holding = null;
+    const holdNow = () => {
+      if (holding || !sources) return holding;
+      const images = holdableImages(sources);
+      if (!images.length) return null;
+      holding = Promise.resolve()
+        .then(() => heldImages.put(attempt.attemptId, images))
+        .catch(error => {
+          console.warn('[画笺] 图没能留在这台设备上', error);
+          return { count: 0, durable: false };
+        });
+      return holding;
+    };
+    /* 存酒馆没成、正在再传：卡片上说一声。 */
+    let retryNoted = false;
+    const onSaveRetry = async ({ round, total }) => {
+      retryNoted = true;
+      attempt.statusMessage = `图已经拿到，传进酒馆时网断了一下，正在再传（第 ${round} 遍，最多 ${total} 遍）…`;
+      await persist({ persist: false });
+      input.onProgress?.(clone(attempt));
+    };
     try {
       input.onProgress?.(clone(attempt));
       if (provider === 'novelai') {
@@ -1541,35 +1730,57 @@ export function createDirectApiClient({
           : buildRequestBody({ preset, prompt: input.prompt, parameters: attempt.parameters }).response_format === 'b64_json'
             ? 'asked'
             : '';
+      /* beforeSave：每张图要往酒馆传之前，先看能不能把这次的图在设备上留一份（见 holdNow）。 */
+      const hooks = { enter, beforeSave: holdNow, onRetry: onSaveRetry };
       for (const source of sources) {
         if (controller.signal.aborted) throw controller.signal.reason || new Error('cancelled');
-        saved.push(await saveSource(source, input, attempt, controller.signal, inline, enter));
+        saved.push(await saveSource(source, input, attempt, controller.signal, inline, hooks));
       }
 
+      attempt.statusMessage = null;
       await commitSaved({ tagId: input.tagId, tagStore, tagPrompt, attempt, saved, persist });
+      /* 存进酒馆了：设备上那份不留。排在「留一份」写完之后清，免得清在前、写在后。 */
+      if (holding) {
+        holding
+          .then(() => releaseHeld(attempt.attemptId))
+          .catch(error => console.warn('[画笺] 清理留在这台设备上的图失败', error));
+      }
       return clone(attempt);
     } catch (error) {
       await discardSaved(input.tagId, tagStore, saved);
       const cancelled = controller.signal.aborted;
-      attempt.status = cancelled ? 'cancelled' : 'failed';
-      attempt.errorCode = cancelled ? null : (error.code || 'UPSTREAM_HTTP_ERROR');
+      /* 图已经到手却没存进酒馆：留在这台设备上的那份有几张（出错前字节还没齐的，这里再试一次）。 */
+      const kept = sources ? ((await holdNow())?.count || 0) : 0;
+      /* 存到一半点了取消，图是已经画好、收到了的：不算「已取消」，算没存进酒馆，图留着。 */
+      const salvaged = cancelled && kept > 0;
+      attempt.status = cancelled && !salvaged ? 'cancelled' : 'failed';
+      attempt.errorCode = cancelled ? (salvaged ? 'LOCAL_SAVE_FAILED' : null) : (error.code || 'UPSTREAM_HTTP_ERROR');
       /* 报错的细节（上游回了什么、哪个字段不对）也记进卡片，不只在弹窗里闪一下；说法里已经带着的不重复。 */
       const detail = String(error.details || '').trim();
       const withDetail = detail && !String(error.message || '').includes(detail) ? `：${detail.slice(0, 300)}` : '';
-      attempt.errorMessage = cancelled ? '已取消' : `${error.message || '生成失败'}${withDetail}`;
+      attempt.errorMessage = cancelled
+        ? (salvaged ? '图已经拿到，存进酒馆这一步被取消了' : '已取消')
+        : `${error.message || '生成失败'}${withDetail}`;
       if (!cancelled && attempt.compatibilityRetry && !attempt.compatibilityRetry.remembered) {
         attempt.errorMessage += `；已尝试移除 ${attempt.compatibilityRetry.adjustedParameters.join('、')} 后重试一次`;
       }
-      /* 图是画好了的（上游已经回了链接）、钱也花了，只是没存进酒馆：下载不了，或者下载了存不进去。
-         把链接记在这次生成上，失败的卡片直接从链接把图显示出来，至少能长按存到相册。
-         链接是线路给的临时地址，过一阵会失效；它常带签名，不进诊断信息。 */
-      if (!cancelled) {
-        const links = remoteLinks(sources);
-        if (links.length) {
-          attempt.remoteImages = links;
-          /* 「再下载一次」要用的：这张图是哪个聊天、哪一楼的，当时有没有要求把图片本身传回来。 */
-          attempt.remoteOrigin = { chatId: input.chatId || '', messageUuid: input.messageUuid || '', inline };
-        }
+      if (retryNoted) attempt.statusMessage = null;
+      /* 图是画好了的、钱也花了，只是没存进酒馆。两样东西记在这次生成上，失败的卡片照样把图显示出来：
+         - heldImages：留在这台设备上的有几张（图本身在设备的存储里，不在记录里）。「再存一次」把它传进酒馆。
+         - remoteImages：线路给的图片链接（给的是链接时才有）。换了设备、设备上那份没了，还能从链接看、再下载。
+           链接是线路给的临时地址，过一阵会失效；它常带签名，不进诊断信息。 */
+      const links = cancelled ? [] : remoteLinks(sources);
+      if (links.length) attempt.remoteImages = links;
+      if (kept > 0) attempt.heldImages = kept;
+      if (links.length || kept > 0) {
+        /* 「再存一次」「再下载一次」要用的：这张图是哪个聊天、哪一楼的，当时有没有要求把图片本身传回来，
+           线路给的是图片本身还是链接。 */
+        attempt.remoteOrigin = {
+          chatId: input.chatId || '',
+          messageUuid: input.messageUuid || '',
+          inline,
+          sourceType: sources?.[0]?.sourceType === 'url' ? 'url' : 'base64',
+        };
       }
       attempt.completedAt = now();
       persist().catch(() => {});
@@ -1577,6 +1788,11 @@ export function createDirectApiClient({
       throw error;
     } finally {
       controllers.delete(attempt.attemptId);
+      /* 图片数据的引用放掉（存进酒馆的已经换成路径，没存进去的在设备的存储里）。 */
+      for (const source of sources || []) {
+        source.value = null;
+        source.bytes = null;
+      }
       /* 相册里临时选的参考图用完就删，不在酒馆里越攒越多；预设里的和画廊里的不动。 */
       for (const item of references.filter(reference => reference.source === 'temporary')) {
         removeFile({ localRelativePath: item.path }).catch(error => console.warn('[画笺] 删除临时参考图失败', item.path, error));
@@ -1654,9 +1870,15 @@ export function createDirectApiClient({
   async function runRedownload(attemptId) {
     await ensureReady();
     const attempt = attemptStore.get(attemptId);
+    const failed = attempt?.status === 'failed';
     const links = remoteLinks((attempt?.remoteImages || []).map(value => ({ sourceType: 'url', value })));
-    if (!attempt || attempt.status !== 'failed' || !links.length) {
-      throw new DirectError('VALIDATION_FAILED', '这次生成没有可以再下载的图片链接', 400, false, '这次生成没有可以再下载的图片链接');
+    /* 先用留在这台设备上的那份（不用再下载）；设备上没有才用线路给的链接。 */
+    const kept = failed && attempt.heldImages ? await heldImages.get(attemptId) : [];
+    if (!failed || (!kept.length && !links.length)) {
+      const message = failed && attempt.heldImages
+        ? '这张图留在出图的那台设备上，这台设备上没有（换了设备、清过网站数据，或者放了超过一周）'
+        : '这次生成没有可以再存的图';
+      throw new DirectError('VALIDATION_FAILED', message, 400, false, message);
     }
     const found = locateTag(compat.chat(), attempt.tagId, { isStreaming: compat.isStreaming });
     if (found?.placement !== 'active') throw new DirectError('TAG_NOT_FOUND', '找不到对应的生图标签', 404);
@@ -1666,31 +1888,35 @@ export function createDirectApiClient({
     const input = {
       tagId: attempt.tagId,
       chatId: origin.chatId || (typeof compat.currentChatId === 'function' ? compat.currentChatId() : ''),
-      messageUuid: origin.messageUuid || '',
+      messageUuid: origin.messageUuid || found.metadata?.messageUuid || '',
       prompt: typeof attempt.promptSnapshot === 'string' ? attempt.promptSnapshot : tagPrompt,
     };
     const persist = options => attemptStore.put(slimAttempt(attempt, tagPrompt), options);
     const failedAt = attempt.completedAt;
     const controller = new AbortController();
+    const sources = kept.length
+      ? kept.map((image, index) => ({
+        sourceType: origin.sourceType === 'url' ? 'url' : 'base64',
+        bytes: image.bytes,
+        generationIndex: index,
+      }))
+      : links.map((link, index) => ({ sourceType: 'url', value: link, generationIndex: index }));
     const saved = [];
     try {
-      for (const [index, link] of links.entries()) {
-        const record = await saveSource(
-          { sourceType: 'url', value: link, generationIndex: index },
-          input,
-          attempt,
-          controller.signal,
-          origin.inline || '',
-        );
+      for (const source of sources) {
+        const record = await saveSource(source, input, attempt, controller.signal, origin.inline || '');
         /* 画廊里排在它原来画出来的时间上，不是现在。 */
         if (failedAt) record.createdAt = failedAt;
         saved.push(record);
       }
       delete attempt.remoteImages;
       delete attempt.remoteOrigin;
+      delete attempt.heldImages;
       attempt.errorCode = null;
       attempt.errorMessage = null;
       await commitSaved({ tagId: attempt.tagId, tagStore, tagPrompt, attempt, saved, persist, keepCompletedAt: true });
+      /* 存进酒馆了：设备上那份不留。清不掉不算失败（过一周自己会清）。 */
+      await releaseHeld(attemptId).catch(error => console.warn('[画笺] 清理留在这台设备上的图失败', error));
       return clone(attempt);
     } catch (error) {
       await discardSaved(attempt.tagId, tagStore, saved);
@@ -2410,6 +2636,7 @@ export function createDirectApiClient({
     },
     cancel,
     redownload,
+    heldImageUrls,
     gallery,
     galleryMetadata,
     cleanupGallery,
@@ -2457,6 +2684,13 @@ export function createDirectApiClient({
       } catch {
         // 生成记录还没读出来：这一块空着。
       }
+      /* 留在这台设备上的图：只给几张、多大、什么时候留的，不带图。 */
+      let held = [];
+      try {
+        held = (await heldImages.summary()).map(item => ({ count: item.count, byteSize: item.byteSize, at: item.at }));
+      } catch {
+        // 读不出来：这一块空着。
+      }
       return {
         mode: namespace.settings.executionMode || 'direct',
         settings: clone(namespace.settings),
@@ -2501,6 +2735,7 @@ export function createDirectApiClient({
           attempts: attemptStore.storage?.status?.() || null,
         },
         lineMemory: lineMemory.snapshot(),
+        heldImages: held,
         attempts: recent.map(attempt => ({
           status: attempt.status,
           requestMode: attempt.requestMode,
@@ -2513,6 +2748,7 @@ export function createDirectApiClient({
           qualitySnapshot: attempt.qualitySnapshot || '',
           referenceCount: attempt.references?.length || 0,
           resultCount: attempt.resultIds?.length || 0,
+          heldImages: Number(attempt.heldImages) || 0,
           createdAt: attempt.createdAt,
           completedAt: attempt.completedAt,
           errorCode: attempt.errorCode || null,
@@ -2539,6 +2775,10 @@ export function createDirectApiClient({
     /* 一键删除标签后，它的生成记录和侧文件里的记录也一起清掉（硬删除）。 */
     forgetTag: async tagId => {
       await ensureReady();
+      /* 这张卡留在设备上的图也不留。 */
+      for (const attempt of attemptStore.forTag(tagId)) {
+        if (attempt.heldImages) await releaseHeld(attempt.attemptId).catch(() => {});
+      }
       await attemptStore.removeForTag(tagId);
       currentTagStore()?.remove(tagId);
     },

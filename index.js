@@ -135,11 +135,12 @@ const actions = {
   /* 失败的卡片上「换备用线路」：用设置里的备用线路重画。 */
   fallback: tag => controller.generateWithBackup(tag),
   cancel: attemptId => controller.cancel(attemptId),
-  /* 图没存进酒馆的卡片上「再下载一次」：不重画，用记下的链接再下载；成没成都把这张卡片的记录重新读一遍。 */
+  /* 图没存进酒馆的卡片上「再存一次」「再下载一次」：不重画，把留在这台设备上的那份（没有就用记下的链接再下载）
+     存进酒馆；成没成都把这张卡片的记录重新读一遍。 */
   redownload: async (tag, attemptId) => {
     try {
       await api.redownload(attemptId);
-      globalThis.toastr?.success?.('图下载下来了，已经存进酒馆和画廊', '画笺', { timeOut: 4000 });
+      globalThis.toastr?.success?.('图已经存进酒馆和画廊了', '画笺', { timeOut: 4000 });
     } finally {
       await controller.refreshTag(tag.tagId).catch(() => {});
     }

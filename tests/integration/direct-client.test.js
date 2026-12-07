@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import { resolveObjectURL } from 'node:buffer';
+import { IDBFactory } from 'fake-indexeddb';
+import { createHeldImages } from '../../src/ui/api/held-images.js';
 import { createDirectApiClient } from '../../src/ui/api/direct-client.js';
 import { createMemoryGalleryMetadataStore } from '../../src/ui/api/gallery-metadata-store.js';
 import { createMemoryAttemptStore } from '../../src/ui/api/attempt-store.js';
@@ -885,6 +888,12 @@ async function gatedClient(t, chat, {
   lineStorage = memoryLineStorage(),
   /* 现在几点（毫秒）：线路记忆只记一天，测试里拨钟用。 */
   nowMs,
+  /* 2.15.0 存酒馆这一步：酒馆的上传接口怎么回（请求体, 请求选项, 第几次）=> Response；抛错就是网断了；返回空值就照常收下。 */
+  uploadReply,
+  /* 留在这台设备上的图放哪：默认每个客户端一份内存版；想模拟「刷新页面」就几个客户端传同一份。 */
+  heldImages,
+  /* 上传没成，隔多久再传：测试里不等。 */
+  saveRetryDelaysMs = [0, 0],
 } = {}) {
   const tagStores = new Map();
   const chatTagStoreFactory = chatTagStore || (identity => {
@@ -906,6 +915,8 @@ async function gatedClient(t, chat, {
     if (url === '/api/images/upload') {
       const body = JSON.parse(options.body);
       uploads.push(body);
+      const custom = await uploadReply?.(body, options, uploads.length);
+      if (custom) return custom;
       return response(200, { path: `user/images/${body.ch_name || 'st-image-atelier'}/${body.filename}.${body.format}` });
     }
     if (url === '/api/images/delete') {
@@ -955,6 +966,8 @@ async function gatedClient(t, chat, {
     },
     lineMemoryStorage: lineStorage,
     ...(nowMs ? { nowMs } : {}),
+    ...(heldImages ? { heldImages } : {}),
+    saveRetryDelaysMs,
   });
   await client.updatePreset({
     baseUrl: 'https://upstream.test',
@@ -2963,4 +2976,303 @@ test('2.13.0 再下载一次：同时点两下只下载一遍；下载等待时�
   assert.equal((await client.getSettings()).downloadTimeoutMs, 180_000, '没改过的老默认值跟着换');
   await client.updateSettings({ downloadTimeoutMs: 45_000 });
   assert.equal((await client.getSettings()).downloadTimeoutMs, 45_000, '自己设过别的值的不动');
+});
+
+/* 2.15.0 存酒馆这一步是手机把图传给酒馆，最吃上行网速。网断了一下自动再传；实在传不上去，图先留在这台设备上
+   （钱已经花了，不能丢），卡片照样显示，网好了「再存一次」，不重画、不扣钱。 */
+function saveSetup() {
+  const tagId = crypto.randomUUID();
+  const messageUuid = crypto.randomUUID();
+  const message = { is_user: false, mes: '<draw>base64</draw>', extra: { stImageAtelier: leanMetadata(tagId, messageUuid) } };
+  return { chat: [message], tagId, messageUuid };
+}
+
+async function saveClient(t, options = {}, setup = saveSetup()) {
+  const made = await gatedClient(t, setup.chat, options);
+  made.release();
+  return {
+    ...made,
+    ...setup,
+    draw: (extra = {}) => made.client.generate({ ...generationInput(setup.tagId, setup.messageUuid), ...extra }),
+    attempt: async () => (await made.client.resolveTags([setup.tagId]))[0].attempts[0],
+  };
+}
+
+const offline = () => { throw new TypeError('Load failed'); };
+
+test('2.15.0 存酒馆时网断了一下：自动再传，成了就照常出图；卡片上说一声正在重试', async t => {
+  const made = await saveClient(t, { uploadReply: (body, options, nth) => (nth === 1 ? offline() : null) });
+  const progress = [];
+  const attempt = await made.draw({ onProgress: value => progress.push(value) });
+  assert.equal(attempt.status, 'succeeded');
+  assert.equal(made.uploads.length, 2, '第一遍没成，再传一遍');
+  assert.equal(made.uploads[0].filename, made.uploads[1].filename, '同一个文件名：酒馆里覆盖同一个文件，不会多出一张');
+  assert.equal(made.requests.length, 1, '不重画');
+  const retrying = progress.filter(value => /再传/.test(value.statusMessage || ''));
+  assert.equal(retrying.length, 1);
+  assert.equal(retrying[0].stage, 'save');
+  assert.equal(retrying[0].status, 'downloading');
+  assert.match(retrying[0].statusMessage, /第 2 遍/);
+  assert.equal(attempt.statusMessage, null, '存成了那句话就收起');
+  assert.equal('heldImages' in attempt, false);
+  assert.equal((await made.client.galleryMetadata()).items.length, 1);
+});
+
+test('2.15.0 存酒馆：网关临时出错（502 / 503 / 504）也再传；酒馆明确拒收的不白传第二遍，但图照样留下', async t => {
+  for (const status of [502, 503, 504]) {
+    const made = await saveClient(t, { uploadReply: (body, options, nth) => (nth === 1 ? response(status, { error: 'bad gateway' }) : null) });
+    assert.equal((await made.draw()).status, 'succeeded', `HTTP ${status}`);
+    assert.equal(made.uploads.length, 2, `HTTP ${status}`);
+  }
+  for (const status of [400, 413, 500]) {
+    const held = createHeldImages({ indexedDB: new IDBFactory() });
+    const made = await saveClient(t, { heldImages: held, uploadReply: () => response(status, { error: '不收' }) });
+    await assert.rejects(made.draw(), error => error.code === 'LOCAL_SAVE_FAILED' && error.status === status);
+    assert.equal(made.uploads.length, 1, `HTTP ${status} 不重传`);
+    const attempt = await made.attempt();
+    assert.equal(attempt.heldImages, 1, '图已经到手，照样留在这台设备上');
+    assert.match(attempt.errorMessage, new RegExp(`HTTP ${status}|不收`));
+  }
+});
+
+test('2.15.0 一直传不上去：记成「没存进酒馆」，图留在这台设备上；「再存一次」不重画、不扣钱，存成了这次生成变成成功', async t => {
+  let online = false;
+  const held = createHeldImages({ indexedDB: new IDBFactory() });
+  const made = await saveClient(t, { heldImages: held, uploadReply: () => (online ? null : offline()) });
+  await assert.rejects(made.draw(), error => error.code === 'LOCAL_SAVE_FAILED' && error.message !== 'Load failed');
+  assert.equal(made.uploads.length, 3, '一共传三遍');
+  let attempt = await made.attempt();
+  assert.equal(attempt.status, 'failed');
+  assert.equal(attempt.errorCode, 'LOCAL_SAVE_FAILED', '不再记成「上游出错」');
+  assert.equal(attempt.stage, 'save');
+  assert.equal(attempt.heldImages, 1);
+  assert.match(attempt.errorMessage, /没能传进酒馆/);
+  assert.match(attempt.errorMessage, /Load failed/, '浏览器的原话也带着');
+  assert.equal(attempt.statusMessage, null);
+  assert.equal(made.attemptStore.get(attempt.attemptId).heldImages, 1, '落进记录：刷新页面后卡片还知道有图留着');
+  assert.equal((await made.client.galleryMetadata()).items.length, 0);
+  const failedAt = attempt.completedAt;
+
+  /* 留着的就是原来那张图；卡片用的地址同一次生成只造一份。 */
+  const [image] = await held.get(attempt.attemptId);
+  assert.equal(Buffer.from(image.bytes).toString('base64'), PNG_BASE64);
+  assert.equal(image.mimeType, 'image/png');
+  const urls = await made.client.heldImageUrls(attempt.attemptId);
+  assert.equal(urls.length, 1);
+  assert.match(urls[0], /^blob:/);
+  assert.deepEqual(await made.client.heldImageUrls(attempt.attemptId), urls);
+  assert.equal(Buffer.from(await resolveObjectURL(urls[0]).arrayBuffer()).toString('base64'), PNG_BASE64);
+  assert.deepEqual(await made.client.heldImageUrls('nope'), []);
+
+  /* 诊断信息里看得到有几张留在设备上，不带图。 */
+  const report = await made.client.diagnostics();
+  assert.deepEqual(report.heldImages.map(item => [item.count, item.byteSize]), [[1, image.bytes.byteLength]]);
+  assert.equal(report.attempts[0].heldImages, 1);
+
+  /* 网还没好：还是存不进去，这次生成原样留着，图还在。 */
+  await assert.rejects(made.client.redownload(attempt.attemptId), error => error.code === 'LOCAL_SAVE_FAILED');
+  attempt = await made.attempt();
+  assert.equal(attempt.status, 'failed');
+  assert.equal(attempt.heldImages, 1);
+  assert.equal((await held.get(attempt.attemptId)).length, 1);
+  assert.equal(made.requests.length, 1, '没有重新发生图请求');
+
+  /* 网好了。 */
+  online = true;
+  const before = made.uploads.length;
+  const done = await made.client.redownload(attempt.attemptId);
+  assert.equal(done.status, 'succeeded');
+  assert.equal(done.resultIds.length, 1);
+  assert.equal('heldImages' in done, false);
+  assert.equal(done.errorCode, null);
+  assert.equal(done.errorMessage, null);
+  assert.equal(done.stage, 'done');
+  assert.equal(done.completedAt, failedAt, '用时还是原来画这张图的时间');
+  assert.equal(made.requests.length, 1, '不重画、不扣钱');
+  assert.equal(made.uploads.length, before + 1);
+  assert.equal(made.uploads.at(-1).image, PNG_BASE64, '传上去的就是原来那张图');
+  assert.deepEqual(await held.get(attempt.attemptId), [], '存成了就不留在设备上');
+  assert.deepEqual(await made.client.heldImageUrls(attempt.attemptId), []);
+  assert.equal(resolveObjectURL(urls[0]), undefined, '卡片用的地址收回，不占内存');
+  const [record] = (await made.client.galleryMetadata()).items;
+  assert.equal(record.resultId, done.resultIds[0]);
+  assert.equal(record.attemptId, attempt.attemptId);
+  assert.equal(record.createdAt, failedAt, '画廊里排在它原来画出来的时间上');
+  assert.equal(record.mimeType, 'image/png');
+  assert.equal(record.byteSize, image.bytes.byteLength);
+  const state = (await made.client.resolveTags([made.tagId]))[0];
+  assert.deepEqual(state.results.map(result => result.resultId), done.resultIds, '卡片上是正常的图了');
+  assert.equal(made.attemptStore.get(attempt.attemptId).status, 'succeeded');
+  assert.equal('heldImages' in made.attemptStore.get(attempt.attemptId), false);
+});
+
+test('2.15.0 留在设备上的图：刷新页面后还在、还能再存；换了一台设备就没有，说清楚图在哪', async t => {
+  const setup = saveSetup();
+  const held = createHeldImages({ indexedDB: new IDBFactory() });
+  const attemptStore = createMemoryAttemptStore();
+  const first = await saveClient(t, { heldImages: held, attemptStore, uploadReply: offline }, setup);
+  await assert.rejects(first.draw());
+  const { attemptId } = await first.attempt();
+
+  /* 另一台设备：记录是跟着酒馆走的，图不是。 */
+  const other = await saveClient(t, { heldImages: createHeldImages({ indexedDB: new IDBFactory() }), attemptStore }, setup);
+  assert.equal((await other.attempt()).heldImages, 1);
+  assert.deepEqual(await other.client.heldImageUrls(attemptId), []);
+  await assert.rejects(other.client.redownload(attemptId), error => error.code === 'VALIDATION_FAILED' && /设备/.test(error.message));
+  assert.equal((await other.attempt()).status, 'failed', '原样留着，回到原来那台设备还能存');
+
+  /* 原来那台设备，刷新了页面。 */
+  const reloaded = await saveClient(t, { heldImages: held, attemptStore }, setup);
+  assert.equal((await reloaded.client.heldImageUrls(attemptId)).length, 1);
+  const done = await reloaded.client.redownload(attemptId);
+  assert.equal(done.status, 'succeeded');
+  assert.equal(reloaded.requests.length, 0, '不重画');
+  assert.equal(reloaded.uploads.at(-1).image, PNG_BASE64);
+  assert.deepEqual(await held.summary(), []);
+});
+
+test('2.15.0 存到一半点取消：上传当场停下、不再重试；图已经到手了，照样留在这台设备上', async t => {
+  let aborted = 0;
+  let markUploading;
+  const uploading = new Promise(resolve => { markUploading = resolve; });
+  const held = createHeldImages({ indexedDB: new IDBFactory() });
+  const made = await saveClient(t, {
+    heldImages: held,
+    /* 第一遍一直传不完（网太慢），等着被取消；之后的直接断。 */
+    uploadReply: (body, options, nth) => (nth > 1 ? offline() : new Promise((resolve, reject) => {
+      options.signal.addEventListener('abort', () => {
+        aborted += 1;
+        reject(options.signal.reason);
+      });
+      markUploading();
+    })),
+  });
+  const input = generationInput(made.tagId, made.messageUuid);
+  const pending = made.client.generate(input);
+  await uploading;
+  await made.client.cancel(input.attemptId);
+  const attempt = await pending;
+  assert.equal(aborted, 1, '上传真的停了');
+  assert.equal(made.uploads.length, 1, '取消了就不再传');
+  assert.equal(attempt.status, 'failed');
+  assert.equal(attempt.errorCode, 'LOCAL_SAVE_FAILED');
+  assert.match(attempt.errorMessage, /取消/);
+  assert.equal(attempt.heldImages, 1);
+  assert.equal((await held.get(input.attemptId)).length, 1);
+  assert.equal((await made.attempt()).status, 'failed', '落进记录的也是这个，不被「已取消」盖掉');
+  assert.equal((await made.client.redownload(input.attemptId).catch(error => error)).code, 'LOCAL_SAVE_FAILED', '还能再存（这里上传还是不通）');
+});
+
+test('2.15.0 一次画两张、第二张传不上去：两张都留在设备上，已经传上去的那张撤回；再存一次两张都进画廊', async t => {
+  let online = false;
+  const held = createHeldImages({ indexedDB: new IDBFactory() });
+  const made = await saveClient(t, {
+    heldImages: held,
+    generationReply: () => response(200, { data: [{ b64_json: PNG_BASE64 }, { b64_json: PNG_BASE64 }] }),
+    uploadReply: (body, options, nth) => (online || nth === 1 ? null : offline()),
+  });
+  await assert.rejects(made.draw(), error => error.code === 'LOCAL_SAVE_FAILED');
+  const attempt = await made.attempt();
+  assert.equal(attempt.heldImages, 2);
+  assert.equal(made.deletedPaths.length, 1, '半截的不留在酒馆里');
+  assert.equal((await made.client.galleryMetadata()).items.length, 0);
+  online = true;
+  const done = await made.client.redownload(attempt.attemptId);
+  assert.equal(done.resultIds.length, 2);
+  assert.deepEqual((await made.client.galleryMetadata()).items.map(item => item.generationIndex).sort(), [0, 1]);
+});
+
+test('2.15.0 线路给的是链接、下载下来了却传不进酒馆：下好的图留在设备上，再存一次不用重新下载', async t => {
+  const link = 'https://img.cdn.example/private/a.png?sig=SIGNED';
+  let online = false;
+  let downloads = 0;
+  const held = createHeldImages({ indexedDB: new IDBFactory() });
+  const made = await saveClient(t, {
+    heldImages: held,
+    generationReply: () => response(200, { data: [{ url: link }] }),
+    uploadReply: () => (online ? null : offline()),
+  });
+  const inner = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    if (String(url).startsWith('https://img.cdn.example/')) {
+      downloads += 1;
+      return new Response(Buffer.from(PNG_BASE64, 'base64'), { status: 200, headers: { 'Content-Type': 'image/png' } });
+    }
+    return inner(url, options);
+  };
+  await assert.rejects(made.draw(), error => error.code === 'LOCAL_SAVE_FAILED');
+  const attempt = await made.attempt();
+  assert.equal(attempt.heldImages, 1);
+  assert.deepEqual(attempt.remoteImages, [link], '链接也照旧记着：换了设备还能从链接看');
+  assert.equal(downloads, 1);
+  online = true;
+  const done = await made.client.redownload(attempt.attemptId);
+  assert.equal(done.status, 'succeeded');
+  assert.equal(downloads, 1, '用的是留着的那份，不再下载一遍');
+  assert.equal('remoteImages' in done, false);
+  assert.equal((await made.client.galleryMetadata()).items[0].sourceType, 'url');
+});
+
+/* 手机 Safari 切到后台常会把页面重新载入：传到一半页面没了，内存里的图跟着没。所以图一到手就先在设备上留一份。 */
+test('2.15.0 传酒馆传到一半页面被重新载入：图已经留在设备上，回来不是「生成被中断」，能再存一次；没拿到图就断的照旧是中断', async t => {
+  const setup = saveSetup();
+  const held = createHeldImages({ indexedDB: new IDBFactory() });
+  const attemptStore = createMemoryAttemptStore();
+  let markUploading;
+  const uploading = new Promise(resolve => { markUploading = resolve; });
+  const before = await saveClient(t, {
+    heldImages: held,
+    attemptStore,
+    /* 一直传不完，然后页面就没了。 */
+    uploadReply: () => new Promise(() => { markUploading(); }),
+  }, setup);
+  const input = generationInput(setup.tagId, setup.messageUuid);
+  void before.client.generate(input);
+  await uploading;
+  for (let round = 0; round < 50 && !(await held.summary()).length; round += 1) await flushMicrotasks();
+  assert.equal((await held.summary())[0].count, 1, '还在传的时候，设备上已经有一份');
+
+  /* 重新载入后的页面：同一台设备、同一份记录，这次生成没有在跑。 */
+  const after = await saveClient(t, { heldImages: held, attemptStore }, setup);
+  let attempt = await after.attempt();
+  assert.equal(attempt.status, 'failed');
+  assert.equal(attempt.errorCode, 'LOCAL_SAVE_FAILED');
+  assert.equal(attempt.heldImages, 1);
+  assert.equal(attempt.stage, 'save');
+  assert.match(attempt.errorMessage, /重新载入/);
+  const done = await after.client.redownload(input.attemptId);
+  assert.equal(done.status, 'succeeded');
+  assert.equal(after.requests.length, 0, '不重画、不扣钱');
+  assert.equal(after.uploads.at(-1).image, PNG_BASE64);
+  const [record] = (await after.client.galleryMetadata()).items;
+  assert.equal(record.messageUuid, setup.messageUuid, '画廊记录照样记着是哪一楼的');
+  assert.deepEqual(await held.summary(), []);
+
+  /* 还在等线路、图没到手时页面没了：没有东西可留，照旧是「生成被中断」。 */
+  const waiting = saveSetup();
+  const waitingStore = createMemoryAttemptStore();
+  const gated = await gatedClient(t, waiting.chat, { heldImages: held, attemptStore: waitingStore });
+  const pendingWait = gated.client.generate(generationInput(waiting.tagId, waiting.messageUuid));
+  await gated.started;
+  const reopened = await saveClient(t, { heldImages: held, attemptStore: waitingStore }, waiting);
+  attempt = await reopened.attempt();
+  assert.equal(attempt.status, 'interrupted');
+  assert.equal('heldImages' in attempt, false);
+  /* 把还卡在半路的那次放行，不留着它的超时定时器。 */
+  gated.release();
+  await pendingWait.catch(() => {});
+});
+
+test('2.15.0 正常存进酒馆的：设备上不留；一键删除卡片时，这张卡留在设备上的图也清掉', async t => {
+  const held = createHeldImages({ indexedDB: new IDBFactory() });
+  const fine = await saveClient(t, { heldImages: held });
+  assert.equal((await fine.draw()).status, 'succeeded');
+  for (let round = 0; round < 50 && (await held.summary()).length; round += 1) await flushMicrotasks();
+  assert.deepEqual(await held.summary(), [], '存好了就清掉，不占手机空间');
+
+  const stuck = await saveClient(t, { heldImages: held, uploadReply: offline });
+  await assert.rejects(stuck.draw());
+  assert.equal((await held.summary()).length, 1);
+  await stuck.client.forgetTag(stuck.tagId);
+  assert.deepEqual(await held.summary(), []);
 });

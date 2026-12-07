@@ -745,3 +745,44 @@ test('2.9.0 图画好了没存进酒馆、但卡片上从链接显示着：弹�
   /* 卡片不在眼前（滑走了、切了聊天）：不说「卡片上显示着」。 */
   assert.equal(describeGenerationProblem({ attempt, placement: 'gone' }).hint.includes('图还在'), false);
 });
+
+/* 2.15.0 存酒馆这一步没成：图已经画好、留在这台设备上了。弹窗别说成线路的事，也别引着人再花一次钱。 */
+test('2.15.0 图没传进酒馆：标题说是存酒馆的事（哪怕报的是 504）；说清图还在、去卡片上「再存一次」；不自动换线路', () => {
+  const attempt = {
+    status: 'failed',
+    errorCode: 'LOCAL_SAVE_FAILED',
+    errorMessage: '图已经拿到，但没能传进酒馆（传了 3 遍都没成，多半是这会儿网不稳）：HTTP 504',
+    heldImages: 1,
+  };
+  const problem = describeGenerationProblem({ attempt });
+  assert.equal(problem.title, '图画好了，没存进酒馆', '不是「请求超时」：那是说线路的');
+  assert.match(problem.hint, /图还在：留在这台设备上/);
+  assert.match(problem.hint, /「再存一次」/);
+  assert.match(problem.hint, /不重画、不扣钱/);
+  /* 没留下图的（老版本的记录）：照旧。 */
+  assert.equal(describeGenerationProblem({ attempt: { ...attempt, heldImages: 0 } }).title, '保存到酒馆失败');
+  assert.equal(describeGenerationProblem({ attempt: { ...attempt, heldImages: 0 } }).hint.includes('图还在'), false);
+  /* 卡片滑走了、在别的聊天里：叫人回到那张卡片上点。卡片已经不在了：没有地方点，照实说，不提「再存一次」。 */
+  assert.match(describeGenerationProblem({ attempt, placement: 'swipe' }).hint, /回到那张卡片上点「再存一次」/);
+  const gone = describeGenerationProblem({ attempt, placement: 'gone' }).hint;
+  assert.match(gone, /留在这台设备上；但它那张卡片已经不在了/);
+  assert.equal(gone.includes('再存一次'), false);
+
+  /* 酒馆那头报「存储额度不够」之类的，不能被当成线路欠费去自动换备用线路（那会再画一张、再扣一次钱）。 */
+  const quota = { status: 'failed', errorCode: 'LOCAL_SAVE_FAILED', errorMessage: '图片保存到酒馆失败：insufficient storage quota' };
+  assert.deepEqual(
+    (({ manual, auto }) => ({ manual, auto }))(fallbackAdvice({ attempt: quota })),
+    { manual: false, auto: false },
+  );
+});
+
+test('2.15.0 图留在设备上的那条报错：弹窗里不给「重新生成」（会再扣一次钱），别的失败照旧给', t => {
+  withDom(t);
+  const shown = [];
+  const reporter = createProblemReporter({ store: createStore(), getDialog: () => ({ show: problem => shown.push(problem) }) });
+  const retry = { key: 'tag-1', run() {} };
+  reporter.reportProblem({ attempt: { status: 'failed', errorCode: 'LOCAL_SAVE_FAILED', errorMessage: '图已经拿到，但没能传进酒馆', heldImages: 1 } }, retry);
+  assert.equal('retry' in shown.at(-1), false);
+  reporter.reportProblem({ attempt: { status: 'failed', errorCode: 'LOCAL_SAVE_FAILED', errorMessage: '图片保存到酒馆失败' } }, retry);
+  assert.equal(shown.at(-1).retry, retry);
+});

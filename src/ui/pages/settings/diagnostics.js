@@ -1,6 +1,7 @@
 /* 诊断信息：把「出了什么事」写成一段能直接贴出去的文字。
    画笺主要在手机上用，看不到控制台，出了问题只能截图描述。这里把排查要看的东西凑齐：
-   版本、运行模式、开关、当前预设（不含密钥）、参考图组、数据文件状态、线路记忆、最近几次生成的结果和失败原因。
+   版本、运行模式、开关、当前预设（不含密钥）、参考图组、数据文件状态、线路记忆、留在这台设备上的图、
+   最近几次生成的结果和失败原因。
    不写进去的：API Key / Token、提示词、参考图、中转地址里主机名以外的部分（路径、查询串、账号密码）。
    报错原文照录（已经过脱敏），排查靠的就是它；所以设置页上能先看一眼再贴。 */
 import { describeStorage } from './storage-status.js';
@@ -121,6 +122,27 @@ function memoryLines(lineMemory, presets, now) {
   return ['【线路记忆】', ...rows];
 }
 
+const megabytes = bytes => `${(Math.max(0, Number(bytes) || 0) / 1024 / 1024).toFixed(1)} MB`;
+
+function ago(ms) {
+  const minutes = Math.max(0, Math.floor(ms / 60_000));
+  if (minutes < 60) return `${minutes} 分钟前`;
+  if (minutes < 24 * 60) return `${Math.floor(minutes / 60)} 小时前`;
+  return `${Math.floor(minutes / 60 / 24)} 天前`;
+}
+
+/* 留在这台设备上的图（收到了却没传进酒馆的）：几次生成、几张、多大、多久了。看得出是不是存酒馆这一步老出事。 */
+function heldLines(heldImages, now) {
+  if (!heldImages.length) return ['【留在这台设备上的图】', '没有（收到的图都存进酒馆了）'];
+  const total = heldImages.reduce((sum, item) => sum + (Number(item.count) || 0), 0);
+  const size = heldImages.reduce((sum, item) => sum + (Number(item.byteSize) || 0), 0);
+  return [
+    '【留在这台设备上的图】',
+    `${heldImages.length} 次生成、共 ${total} 张，约 ${megabytes(size)}（图画好了、收到了，没传进酒馆；卡片上「再存一次」）`,
+    ...heldImages.map(item => `${Number(item.count) || 0} 张 · ${megabytes(item.byteSize)} · ${ago(now - item.at)}`),
+  ];
+}
+
 function attemptLines(attempt, index, offsetMinutes) {
   const started = localParts(attempt.createdAt, offsetMinutes);
   const finished = Date.parse(attempt.completedAt);
@@ -139,6 +161,7 @@ function attemptLines(attempt, index, offsetMinutes) {
     Number.isFinite(finished) && Number.isFinite(begun) ? `用时 ${seconds(finished - begun)}` : '',
     referenceCount ? `参考图 ${referenceCount} 张` : '',
     resultCount ? `出图 ${resultCount} 张` : '',
+    Number(attempt.heldImages) > 0 ? `图留在设备上 ${Number(attempt.heldImages)} 张` : '',
   ].filter(Boolean).join(' · ');
   const lines = [`${index + 1}. ${head}`];
   if (attempt.errorMessage || attempt.errorCode) {
@@ -179,6 +202,7 @@ export function buildDiagnostics({
   references = null,
   storage = null,
   lineMemory = null,
+  heldImages = null,
   attempts = null,
 } = {}) {
   const stamp = localParts(now, offsetMinutes);
@@ -212,6 +236,7 @@ export function buildDiagnostics({
   if (storageRows.length) sections.push(['【数据文件】', ...storageRows]);
   const nowMs = now instanceof Date ? now.getTime() : Date.parse(now);
   if (Array.isArray(lineMemory)) sections.push(memoryLines(lineMemory, presets, nowMs));
+  if (Array.isArray(heldImages)) sections.push(heldLines(heldImages, nowMs));
   if (Array.isArray(attempts)) {
     const shown = attempts.slice(0, DIAGNOSTIC_ATTEMPTS);
     sections.push(shown.length
