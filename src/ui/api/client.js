@@ -112,6 +112,7 @@ export function createApiClient({
       enableErrorPopup: local.enableErrorPopup,
       backupPresetId: local.backupPresetId,
       enableAutoFallback: local.enableAutoFallback,
+      saveAsJpeg: local.saveAsJpeg,
     };
   }
 
@@ -127,6 +128,8 @@ export function createApiClient({
     delete remotePatch.enableErrorPopup;
     delete remotePatch.backupPresetId;
     delete remotePatch.enableAutoFallback;
+    /* 存成 JPEG 是浏览器这一端存图时做的事，增强模式用不上，也不发给服务端。 */
+    delete remotePatch.saveAsJpeg;
     const remote = Object.keys(remotePatch).length
       ? await server.updateSettings(remotePatch)
       : await server.getSettings();
@@ -138,6 +141,7 @@ export function createApiClient({
       enableErrorPopup: local.enableErrorPopup,
       backupPresetId: local.backupPresetId,
       enableAutoFallback: local.enableAutoFallback,
+      saveAsJpeg: local.saveAsJpeg,
     };
   }
 

@@ -2,7 +2,7 @@ import { makeImageSaveable, openImageViewer } from '../media/image-viewer.js';
 import { createCopyRow } from '../media/copy-text.js';
 import { icon } from '../icons.js';
 import { fallbackAdvice } from '../pages/error-dialog/error-dialog.js';
-import { STAGE_HINTS, STAGE_STEPS, brokenStage } from '../state/stages.js';
+import { STAGE_STEPS, brokenStage, stageHint } from '../state/stages.js';
 
 const ACTIVE_STATUSES = new Set(['queued', 'generating', 'downloading', 'saving']);
 
@@ -218,7 +218,7 @@ function stageSteps(attempt) {
   });
   const hint = document.createElement('p');
   hint.className = 'stia-card__step-hint';
-  hint.textContent = STAGE_HINTS[attempt.stage] || '';
+  hint.textContent = stageHint(attempt);
   wrap.append(list, hint);
   return wrap;
 }
@@ -855,7 +855,7 @@ export function createCard({
     const held = heldOf(attempt);
     const signature = JSON.stringify([
       attempt?.attemptId, attempt?.status, attempt?.requestMode, attempt?.statusMessage,
-      attempt?.model, attempt?.provider, attempt?.errorMessage, attempt?.remoteImages, attempt?.stage, size,
+      attempt?.model, attempt?.provider, attempt?.errorMessage, attempt?.remoteImages, attempt?.stage, attempt?.upload?.bytes, size,
       shown?.resultId, shown?.provider, src, available.map(result => result.resultId), shownIndex,
       Boolean(state.tag?.resultIds?.length), actualPrompt, actualNegativePrompt, canAdjust, ratioLabel,
       running.map(item => item.attemptId),

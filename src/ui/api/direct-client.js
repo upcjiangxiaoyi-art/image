@@ -57,6 +57,8 @@ import {
 } from '../state/tag-storage.js';
 import { chatTagsFootprint, describeFootprint, warnIfHeavy } from '../state/tag-footprint.js';
 import { createLineMemory, deviceStorage } from './line-memory.js';
+import { createUploadGzip } from './upload-gzip.js';
+import { toJpeg } from '../media/recompress.js';
 import { createHeldImages } from './held-images.js';
 
 const LEGACY_API_KEY_STORAGE = 'stImageAtelier.directApiKey.v1';
@@ -378,6 +380,10 @@ export function createDirectApiClient({
   heldImages = createHeldImages(),
   /* 存酒馆没成，隔多久再传；测试里不等。 */
   saveRetryDelaysMs = SAVE_RETRY_DELAYS_MS,
+  /* 传进酒馆前先压一下（2.16.0，见 upload-gzip.js）：默认和线路记忆记在同一份本机存储里。 */
+  uploadGzip: uploadGzipOption,
+  /* 存成 JPEG（设置里开了才用，见 media/recompress.js）：bytes => { bytes, mimeType, extension } 或 null。 */
+  recompressor = toJpeg,
 }) {
   const { namespace, legacyGallery } = ensureNamespace(extensionSettings);
   const metadataStore = galleryStore || createSillyTavernGalleryMetadataStore(compat);
@@ -391,6 +397,7 @@ export function createDirectApiClient({
      - 人主动改了相关的设置等于说「再试一次」：重新拨一次这组的高保真开关、改了预设的「图片返回格式」。 */
   const REMEMBERED_PARAMETERS = ['input_fidelity', 'response_format'];
   const lineMemory = createLineMemory({ storage: lineMemoryStorage, now: nowMs });
+  const uploadGzip = uploadGzipOption || createUploadGzip({ storage: lineMemoryStorage, now: nowMs });
   const lineKey = (preset, withReferences) => [
     preset.id,
     preset.baseUrl,
@@ -782,14 +789,15 @@ export function createDirectApiClient({
 
   /* 往酒馆发一个请求。连不上（手机网断了、太慢被浏览器掐掉）时浏览器只抛一句 Load failed / Failed to fetch：
      包成「存进酒馆失败」（status 0 = 根本没连上），不然会被当成上游出错。带了 signal 的可以中途取消。 */
-  async function requestSt(path, body, { signal } = {}) {
+  /* text：已经写成文字的请求体（传图时用，免得几 MB 的图再转一遍）；packed：它压好的那份，带上就压着发。 */
+  async function requestSt(path, body, { signal, text, packed } = {}) {
     let response;
     try {
       response = await fetch(path, {
         method: 'POST',
         credentials: 'same-origin',
-        headers: compat.headers(),
-        body: JSON.stringify(body),
+        headers: packed ? { ...compat.headers(), 'Content-Encoding': 'gzip' } : compat.headers(),
+        body: packed || (typeof text === 'string' ? text : JSON.stringify(body)),
         ...(signal ? { signal } : {}),
       });
     } catch (error) {
@@ -805,21 +813,54 @@ export function createDirectApiClient({
 
   /* 把一张图传进酒馆。这一步是手机往酒馆传，最吃上行网速、最容易断：断了、网关临时出错就隔一会儿再传。
      文件名不变，酒馆里覆盖同一个文件，重传不会多出一张。取消了当场停；酒馆明确拒收的不重传。
-     onRetry({ round, total })：要传第几遍了、一共最多几遍。 */
-  async function uploadImage(body, { signal, onRetry } = {}) {
+     请求体够大就先压一下再发（见 upload-gzip.js），少传四分之一；压着发出了事会自己退回不压。
+     onRetry({ round, total })：要传第几遍了、一共最多几遍。onSend({ bytes, gzip })：这一遍实际要传多少字节。 */
+  async function uploadImage(body, { signal, onRetry, onSend } = {}) {
     const total = saveRetryDelaysMs.length + 1;
+    const text = JSON.stringify(body);
+    /* 压好的那份留着，重传不用再压一遍。 */
+    let packed = null;
+    /* 压着发、网断了的遍数。 */
+    let gzipFailures = 0;
+    const send = async gzip => {
+      await onSend?.({ bytes: gzip ? packed.byteLength : text.length, gzip });
+      const uploaded = await requestSt('/api/images/upload', null, { signal, text, packed: gzip ? packed : null });
+      if (typeof uploaded?.path !== 'string' || !uploaded.path) {
+        throw new DirectError('LOCAL_SAVE_FAILED', '酒馆回了话，但没给图片路径', 200);
+      }
+      return uploaded;
+    };
     for (let round = 1; ; round += 1) {
+      let gzip = false;
       try {
-        const uploaded = await requestSt('/api/images/upload', body, { signal });
-        if (typeof uploaded?.path !== 'string' || !uploaded.path) {
-          throw new DirectError('LOCAL_SAVE_FAILED', '酒馆回了话，但没给图片路径', 200);
+        if (uploadGzip.wanted({ chars: text.length, round, total })) {
+          packed = packed || await uploadGzip.pack(text);
+          gzip = Boolean(packed);
         }
+        if (signal?.aborted) throw signal.reason || new Error('cancelled');
+        let uploaded;
+        try {
+          uploaded = await send(gzip);
+        } catch (error) {
+          /* 压着发被明确拒了（不是网断）：当场不压再发一遍。不压就成了，是压缩的事，记下来以后不压；
+             不压也一样被拒，那就和压缩没关系，照原来的错报。 */
+          const refused = gzip && !signal?.aborted
+            && error instanceof DirectError && !TRANSIENT_SAVE_STATUSES.has(error.status);
+          if (!refused) throw error;
+          gzip = false;
+          uploaded = await send(false);
+          uploadGzip.refused(`酒馆不认压缩（HTTP ${error.status}）`);
+        }
+        if (gzip) uploadGzip.worked();
+        else if (gzipFailures > 0) uploadGzip.doubted();
         return uploaded;
       } catch (error) {
         if (signal?.aborted) throw error;
         const transient = error instanceof DirectError && TRANSIENT_SAVE_STATUSES.has(error.status);
         if (!transient) throw error;
+        if (gzip) gzipFailures += 1;
         if (round >= total) {
+          if (gzipFailures >= total) uploadGzip.faltered();
           throw new DirectError(
             'LOCAL_SAVE_FAILED',
             error.details,
@@ -832,6 +873,27 @@ export function createDirectApiClient({
         await pause(saveRetryDelaysMs[round - 1], signal);
       }
     }
+  }
+
+  /* 记下一次生成往酒馆传了多少（每张图算它最后发的那一遍），写在 attempt.upload 上：
+     { bytes: 实际传的字节, imageBytes: 线路给的原图字节, gzip: 压着传的, jpeg: 转成 JPEG 传的 }。 */
+  function uploadNoter(attempt, changed = async () => {}) {
+    const sent = new Map();
+    return async (source, info) => {
+      const before = sent.get(source);
+      sent.set(source, info);
+      /* 重传的那一遍和上一遍一样大：没有新东西可说。 */
+      if (before && before.bytes === info.bytes && before.gzip === info.gzip && before.jpeg === info.jpeg) return;
+      const all = [...sent.values()];
+      attempt.upload = {
+        bytes: all.reduce((sum, item) => sum + item.bytes, 0),
+        imageBytes: all.reduce((sum, item) => sum + item.imageBytes, 0),
+        gzip: all.some(item => item.gzip),
+        jpeg: all.some(item => item.jpeg),
+      };
+      /* 只是报个数：报不出去也不能耽误传图。 */
+      await Promise.resolve().then(changed).catch(error => console.warn('[画笺] 没能记下这回要传多少', error));
+    };
   }
 
   /* ---------- 留在这台设备上的图 ---------- */
@@ -1000,8 +1062,9 @@ export function createDirectApiClient({
     return { image: clean, byteLength: Math.floor((clean.length * 3) / 4) - padding, type: detectImageType(head) };
   }
 
-  /* hooks：enter(步骤名) 走到哪一步了；beforeSave() 图片字节到手、马上要传了；onRetry 见 uploadImage。 */
-  async function saveSource(source, input, attempt, signal, inline = '', { enter = () => {}, beforeSave = () => {}, onRetry } = {}) {
+  /* hooks：enter(步骤名) 走到哪一步了；beforeSave() 图片字节到手、马上要传了；onRetry 见 uploadImage；
+     onSend(source, { bytes, gzip, imageBytes, jpeg })：这张图这一遍实际要传多少、原图多大、有没有转成 JPEG。 */
+  async function saveSource(source, input, attempt, signal, inline = '', { enter = () => {}, beforeSave = () => {}, onRetry, onSend } = {}) {
     let payload;
     if (source.bytes instanceof Uint8Array) {
       /* 留在设备上的图再存一次：字节是现成的。 */
@@ -1018,17 +1081,36 @@ export function createDirectApiClient({
     if (payload.byteLength > namespace.settings.maxImageBytes) {
       throw new DirectError('IMAGE_DOWNLOAD_FAILED', `图片超过 ${Math.round(namespace.settings.maxImageBytes / 1024 / 1024)} MB`);
     }
-    const { type, byteLength } = payload;
+    let { type, byteLength } = payload;
     if (!type) throw new DirectError('UPSTREAM_RESPONSE_INVALID', '仅支持 PNG、JPEG、WebP');
+    const imageBytes = byteLength;
     const resultId = uuid();
     enter('save');
     beforeSave();
+    /* 存成 JPEG（设置里开了才做）：PNG 转成高画质 JPEG 再传，要传的东西少掉一大半。排在「留一份」之后：
+       留在设备上的还是线路给的原图。不该转、转不了的（带透明、太大、浏览器做不了）照原样存。 */
+    let jpeg = false;
+    if (namespace.settings.saveAsJpeg === true && typeof recompressor === 'function' && type.mimeType === 'image/png') {
+      let smaller = null;
+      try {
+        smaller = await recompressor(payload.bytes || base64ToBytes(payload.image));
+      } catch (error) {
+        console.warn('[画笺] 转 JPEG 没成，这张照原样存', error);
+      }
+      if (signal?.aborted) throw signal.reason || new Error('cancelled');
+      if (smaller?.bytes instanceof Uint8Array && smaller.bytes.byteLength > 0 && detectImageType(smaller.bytes)?.mimeType === 'image/jpeg') {
+        payload = { image: '', bytes: smaller.bytes };
+        type = { mimeType: 'image/jpeg', extension: 'jpg' };
+        byteLength = smaller.bytes.byteLength;
+        jpeg = true;
+      }
+    }
     const uploaded = await uploadImage({
       image: payload.image || bytesToBase64(payload.bytes),
       format: type.extension,
       ch_name: 'st-image-atelier',
       filename: resultId,
-    }, { signal, onRetry });
+    }, { signal, onRetry, onSend: info => onSend?.(source, { ...info, imageBytes, jpeg }) });
     /* 传完就把这份请求数据放掉。来源里的图片数据留到这次生成收尾（generate 的 finally）：
        后面哪一张没传上去，要把这次生成的图整份留在设备上。 */
     payload = null;
@@ -1665,6 +1747,11 @@ export function createDirectApiClient({
       await persist({ persist: false });
       input.onProgress?.(clone(attempt));
     };
+    /* 这次生成往酒馆传了多少：卡片上、诊断信息里看得到省了没有。 */
+    const noteSend = uploadNoter(attempt, async () => {
+      await persist({ persist: false });
+      input.onProgress?.(clone(attempt));
+    });
     try {
       input.onProgress?.(clone(attempt));
       if (provider === 'novelai') {
@@ -1731,7 +1818,7 @@ export function createDirectApiClient({
             ? 'asked'
             : '';
       /* beforeSave：每张图要往酒馆传之前，先看能不能把这次的图在设备上留一份（见 holdNow）。 */
-      const hooks = { enter, beforeSave: holdNow, onRetry: onSaveRetry };
+      const hooks = { enter, beforeSave: holdNow, onRetry: onSaveRetry, onSend: noteSend };
       for (const source of sources) {
         if (controller.signal.aborted) throw controller.signal.reason || new Error('cancelled');
         saved.push(await saveSource(source, input, attempt, controller.signal, inline, hooks));
@@ -1902,9 +1989,10 @@ export function createDirectApiClient({
       }))
       : links.map((link, index) => ({ sourceType: 'url', value: link, generationIndex: index }));
     const saved = [];
+    const noteSend = uploadNoter(attempt);
     try {
       for (const source of sources) {
-        const record = await saveSource(source, input, attempt, controller.signal, origin.inline || '');
+        const record = await saveSource(source, input, attempt, controller.signal, origin.inline || '', { onSend: noteSend });
         /* 画廊里排在它原来画出来的时间上，不是现在。 */
         if (failedAt) record.createdAt = failedAt;
         saved.push(record);
@@ -2736,6 +2824,7 @@ export function createDirectApiClient({
         },
         lineMemory: lineMemory.snapshot(),
         heldImages: held,
+        uploadGzip: uploadGzip.status(),
         attempts: recent.map(attempt => ({
           status: attempt.status,
           requestMode: attempt.requestMode,
@@ -2749,6 +2838,14 @@ export function createDirectApiClient({
           referenceCount: attempt.references?.length || 0,
           resultCount: attempt.resultIds?.length || 0,
           heldImages: Number(attempt.heldImages) || 0,
+          upload: attempt.upload
+            ? {
+              bytes: Number(attempt.upload.bytes) || 0,
+              imageBytes: Number(attempt.upload.imageBytes) || 0,
+              gzip: attempt.upload.gzip === true,
+              jpeg: attempt.upload.jpeg === true,
+            }
+            : null,
           createdAt: attempt.createdAt,
           completedAt: attempt.completedAt,
           errorCode: attempt.errorCode || null,

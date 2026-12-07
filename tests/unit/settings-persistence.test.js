@@ -174,6 +174,19 @@ test('总开关即时持久化，独立保存生图参数后立即更新当前�
   await panel.load();
   assert.equal(errorPopup.checked, false, '重新打开设置后保持关闭');
 
+  /* 2.16.0「图存成 JPEG」：默认关；一拨就存，重新打开设置还在。 */
+  const asJpeg = controlFor('图存成 JPEG');
+  assert.equal(asJpeg.checked, false, '默认关：线路给什么存什么');
+  assert.match(asJpeg.closest('label, .stia-field')?.textContent || document.querySelector('.stia-settings-page').textContent, /带透明底的图不转/);
+  asJpeg.checked = true;
+  asJpeg.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+  await waitFor(() => settingsPatches.some(patch => patch.saveAsJpeg === true), '「图存成 JPEG」开关没有立即保存');
+  assert.equal(store.state.settings.saveAsJpeg, true);
+  /* 重新打开设置：开关照存着的设置摆，不是照页面上次的样子。 */
+  asJpeg.checked = false;
+  await panel.load();
+  assert.equal(asJpeg.checked, true, '重新打开设置后还开着');
+
   [...document.querySelectorAll('button')].find(button => button.textContent.includes('测试模型接口')).click();
   await waitFor(() => reportedErrors.length === 1, '测试模型接口失败没有交给报错弹窗');
   assert.equal(reportedErrors[0].title, '测试模型接口失败');

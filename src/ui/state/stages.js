@@ -28,6 +28,19 @@ export const STAGE_HINTS = Object.freeze({
   save: '图拿到了，正在存进酒馆。这一步是手机往酒馆传图，网慢会久一些；传不上去图也不会丢',
 });
 
+/* 多大：不到 1 MB 用 KB，往上用 MB。 */
+function sizeLabel(bytes) {
+  return bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/* 卡片上那句说明。存酒馆时带上这回实际要往酒馆传多少（2.16.0）：压过、转成 JPEG 以后的数。 */
+export function stageHint(attempt) {
+  const hint = STAGE_HINTS[attempt?.stage] || '';
+  const bytes = Number(attempt?.upload?.bytes) || 0;
+  if (attempt?.stage !== 'save' || bytes <= 0) return hint;
+  return `${hint}。这回要传 ${sizeLabel(bytes)}`;
+}
+
 const TERMINAL = new Set(['succeeded', 'failed', 'interrupted', 'cancelled']);
 
 /* 每一步花了多久：[{ stage, label, ms（最后一步还没结束时是 null）, last }]。没有步骤记录（老记录、增强模式）返回空。 */

@@ -23,6 +23,7 @@ export function createStore() {
       enableErrorPopup: true,
       backupPresetId: '',
       enableAutoFallback: false,
+      saveAsJpeg: false,
       generationProvider: 'openai',
       themeMode: 'tavern',
     },

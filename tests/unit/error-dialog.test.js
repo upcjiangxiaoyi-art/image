@@ -560,6 +560,12 @@ test('报错弹窗开关只存在浏览器本地，增强模式也不发给服�
   assert.equal(backup.backupPresetId, 'stable');
   assert.equal(backup.enableAutoFallback, true);
   assert.equal(patches.some(patch => 'backupPresetId' in patch || 'enableAutoFallback' in patch), false, '备用线路也只存本地');
+
+  /* 2.16.0「图存成 JPEG」是浏览器这一端存图时做的事：增强模式下也只存本地，不发给服务端插件。 */
+  assert.equal((await api.getSettings()).saveAsJpeg, false);
+  assert.equal((await api.updateSettings({ saveAsJpeg: true })).saveAsJpeg, true);
+  assert.equal((await api.getSettings()).saveAsJpeg, true);
+  assert.equal(patches.some(patch => 'saveAsJpeg' in patch), false);
 });
 
 test('卡片不在眼前时画好的图：提醒图去了哪并带「查看」；没画成的注明是上一版的图', () => {

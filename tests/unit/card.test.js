@@ -1822,3 +1822,27 @@ test('2.15.0 图留在这台设备上的卡片：把图显示出来，有「再�
     assert.match(subtitleOf(broken), /这台设备上没有/);
   }
 });
+
+test('2.16.0 存酒馆时卡片上写着这回要往酒馆传多少；知道了就马上换上，不知道就不写', async t => {
+  await withDom(t);
+  const active = extra => ({ attemptId: 'g1', status: 'downloading', requestMode: 'manual', provider: 'openai', model: 'm', createdAt: new Date().toISOString(), stage: 'save', ...extra });
+  let state = { tag: {}, attempts: [active()], results: [] };
+  const card = createCard({
+    tag: { tagId: 'tag-1', prompt: 'a cat' },
+    api: { fileUrl: id => `/user/images/${id}.png` },
+    getState: () => state,
+    onGenerate() {},
+    onOpenGallery() {},
+    onCancel() {},
+  });
+  const show = attempt => { state = { tag: {}, attempts: [attempt], results: [] }; card.render(); };
+  const hint = () => card.root.querySelector('.stia-card__step-hint').textContent;
+  card.render();
+  assert.equal(/要传/.test(hint()), false);
+  show(active({ upload: { bytes: 3_250_000, imageBytes: 3_240_000, gzip: true, jpeg: false } }));
+  assert.match(hint(), /传不上去图也不会丢。这回要传 3\.1 MB$/);
+  show(active({ upload: { bytes: 655_360, imageBytes: 3_240_000, gzip: true, jpeg: true } }));
+  assert.match(hint(), /这回要传 640 KB$/, '转成 JPEG 以后小了，卡片跟着换');
+  show(active({ stage: 'wait', upload: { bytes: 655_360 } }));
+  assert.equal(/要传/.test(hint()), false, '不在存酒馆这一步不写');
+});

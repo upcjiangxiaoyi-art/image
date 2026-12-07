@@ -21,12 +21,12 @@ export function fitWithin(width, height, maxEdge = THUMBNAIL_MAX_EDGE) {
 
 /* 浏览器默认实现：createImageBitmap 解码、canvas 缩放、JPEG 编码。
    没有这些 API（老浏览器、测试环境）就返回 null，画廊退回用原图。 */
-async function defaultDecode(blob) {
+export async function defaultDecode(blob) {
   if (typeof createImageBitmap !== 'function') return null;
   return createImageBitmap(blob);
 }
 
-function makeCanvas(width, height) {
+export function makeCanvas(width, height) {
   if (typeof OffscreenCanvas === 'function') return new OffscreenCanvas(width, height);
   const canvas = globalThis.document?.createElement?.('canvas');
   if (!canvas) return null;
@@ -35,7 +35,7 @@ function makeCanvas(width, height) {
   return canvas;
 }
 
-async function defaultEncode(bitmap, { width, height, type, quality, background }) {
+export async function defaultEncode(bitmap, { width, height, type, quality, background }) {
   const canvas = makeCanvas(width, height);
   const context = canvas?.getContext?.('2d');
   if (!context) return null;

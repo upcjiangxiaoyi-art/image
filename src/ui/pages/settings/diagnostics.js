@@ -143,6 +143,27 @@ function heldLines(heldImages, now) {
   ];
 }
 
+/* 上传压缩（往酒馆传图前先压一下）在不在用；停了的话为什么停、什么时候记下的。 */
+function gzipLines(uploadGzip, now) {
+  let line;
+  if (!uploadGzip.supported) line = '没用：这个浏览器压不了（没有 CompressionStream），图照原样传';
+  else if (uploadGzip.off) line = `停用中：${oneLine(uploadGzip.reason) || '原因没记下'}（${ago(now - uploadGzip.offAt)}记下的，记三十天）`;
+  else if (uploadGzip.proven) line = '在用（成过了）：往酒馆传图前先压一下，少传四分之一上下';
+  else line = '在用（还没成过）：往酒馆传图前先压一下；头一回要是传不上去，最后一遍会不压着传';
+  return ['【上传压缩】', line];
+}
+
+/* 这次生成往酒馆传了多少、线路给的原图多大、用没用上省流量的两招。 */
+function uploadLine(upload) {
+  if (!upload || !(Number(upload.bytes) > 0)) return '';
+  const notes = [
+    Number(upload.imageBytes) > 0 ? `线路给的图 ${megabytes(upload.imageBytes)}` : '',
+    upload.jpeg ? '转成了 JPEG' : '',
+    upload.gzip ? '压着传的' : '',
+  ].filter(Boolean).join(' · ');
+  return `   上传：${megabytes(upload.bytes)}${notes ? `（${notes}）` : ''}`;
+}
+
 function attemptLines(attempt, index, offsetMinutes) {
   const started = localParts(attempt.createdAt, offsetMinutes);
   const finished = Date.parse(attempt.completedAt);
@@ -175,6 +196,8 @@ function attemptLines(attempt, index, offsetMinutes) {
       : `   回退：重试时去掉了 ${names}`);
   }
   if (attempt.statusMessage) lines.push(`   状态：${oneLine(attempt.statusMessage)}`);
+  const upload = uploadLine(attempt.upload);
+  if (upload) lines.push(upload);
   /* 每一步花了多久、断在哪一步：看得出是连不上、线路画太久，还是图回来以后下载、保存出的事。 */
   const steps = stageDurations(attempt);
   if (steps.length) {
@@ -203,6 +226,7 @@ export function buildDiagnostics({
   storage = null,
   lineMemory = null,
   heldImages = null,
+  uploadGzip = null,
   attempts = null,
 } = {}) {
   const stamp = localParts(now, offsetMinutes);
@@ -226,6 +250,7 @@ export function buildDiagnostics({
       `自动换备用线路 ${onOff(settings.enableAutoFallback === true)}`,
       `报错弹窗 ${onOff(settings.enableErrorPopup !== false)}`,
       `调整后重绘 ${onOff(settings.enablePromptOverrideRegenerate === true)}`,
+      `存成 JPEG ${onOff(settings.saveAsJpeg === true)}`,
     ].join(' · '),
   ]);
   const preset = presets.find(item => item.id === activePresetId) || presets[0];
@@ -237,6 +262,7 @@ export function buildDiagnostics({
   const nowMs = now instanceof Date ? now.getTime() : Date.parse(now);
   if (Array.isArray(lineMemory)) sections.push(memoryLines(lineMemory, presets, nowMs));
   if (Array.isArray(heldImages)) sections.push(heldLines(heldImages, nowMs));
+  if (uploadGzip && typeof uploadGzip === 'object') sections.push(gzipLines(uploadGzip, nowMs));
   if (Array.isArray(attempts)) {
     const shown = attempts.slice(0, DIAGNOSTIC_ATTEMPTS);
     sections.push(shown.length

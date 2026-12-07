@@ -63,7 +63,7 @@ test('一份完整的诊断信息长什么样', () => {
     '引擎：GPT / OpenAI',
     '',
     '【开关】',
-    '扩展 开 · 自动生图 开 · 智能重试 关 · 自动换备用线路 关 · 报错弹窗 开 · 调整后重绘 关',
+    '扩展 开 · 自动生图 开 · 智能重试 关 · 自动换备用线路 关 · 报错弹窗 开 · 调整后重绘 关 · 存成 JPEG 关',
     '',
     '【当前预设】港',
     '地址：relay.example:8443',
@@ -195,4 +195,29 @@ test('2.15.0 诊断信息里写着有几张图留在这台设备上、多大、�
   assert.match(text, /图留在设备上 1 张/);
   assert.match(buildDiagnostics(fixture({ heldImages: [] })), /【留在这台设备上的图】\n没有/);
   assert.equal(buildDiagnostics(fixture()).includes('留在这台设备上的图'), false);
+});
+
+test('2.16.0 诊断信息里写着上传压缩在不在用、为什么停了；每次生成往酒馆传了多少、原图多大；「存成 JPEG」开没开', () => {
+  const attempt = {
+    attemptId: 'a9', status: 'succeeded', requestMode: 'manual', provider: 'openai', presetNameSnapshot: '港', model: 'gpt-image-2.5-sunburst',
+    parameters: { size: '1024x1792' }, createdAt: '2026-11-18T06:01:10.000Z', completedAt: '2026-11-18T06:03:10.000Z', resultIds: ['r1'],
+  };
+  const withUpload = upload => buildDiagnostics(fixture({ attempts: [{ ...attempt, upload }] }));
+  assert.match(withUpload({ bytes: 640_000, imageBytes: 3_250_000, gzip: true, jpeg: true }), /   上传：0\.6 MB（线路给的图 3\.1 MB · 转成了 JPEG · 压着传的）/);
+  assert.match(withUpload({ bytes: 3_260_000, imageBytes: 3_250_000, gzip: true, jpeg: false }), /   上传：3\.1 MB（线路给的图 3\.1 MB · 压着传的）/);
+  assert.match(withUpload({ bytes: 4_340_000, imageBytes: 3_250_000, gzip: false, jpeg: false }), /   上传：4\.1 MB（线路给的图 3\.1 MB）/);
+  assert.equal(withUpload(undefined).includes('上传：'), false, '老记录没有就不写');
+
+  const gzip = state => buildDiagnostics(fixture({ uploadGzip: { supported: true, proven: false, off: false, offAt: 0, reason: '', suspects: 0, ...state } }));
+  assert.match(gzip({ proven: true }), /【上传压缩】\n在用（成过了）/);
+  assert.match(gzip({}), /【上传压缩】\n在用（还没成过/);
+  assert.match(gzip({ supported: false }), /【上传压缩】\n没用：这个浏览器压不了/);
+  assert.match(
+    gzip({ off: true, offAt: NOW.getTime() - 50 * HOUR, reason: '酒馆不认压缩（HTTP 415）' }),
+    /【上传压缩】\n停用中：酒馆不认压缩（HTTP 415）（2 天前记下的，记三十天）/,
+  );
+  assert.equal(buildDiagnostics(fixture()).includes('上传压缩'), false, '老接口没给就不写这一块');
+
+  assert.match(buildDiagnostics(fixture()), /存成 JPEG 关/);
+  assert.match(buildDiagnostics(fixture({ settings: { ...fixture().settings, saveAsJpeg: true } })), /存成 JPEG 开/);
 });

@@ -194,6 +194,7 @@ export function createToolPanel({ api, store, onError = () => {} }) {
   const enableSmartRetry = input('checkbox');
   const enableAutoFallback = input('checkbox');
   const enableErrorPopup = input('checkbox');
+  const saveAsJpeg = input('checkbox');
   const themeMode = select([
     ['tavern', '跟随酒馆主题'],
     ['light', '日间模式'],
@@ -479,6 +480,9 @@ export function createToolPanel({ api, store, onError = () => {} }) {
   });
   enableErrorPopup.addEventListener('change', () => {
     void persistBooleanSetting(enableErrorPopup, 'enableErrorPopup', '报错弹窗已开启', '报错弹窗已关闭');
+  });
+  saveAsJpeg.addEventListener('change', () => {
+    void persistBooleanSetting(saveAsJpeg, 'saveAsJpeg', '之后的图会转成 JPEG 再存进酒馆', '之后的图照线路给的原样存');
   });
   enableAutoFallback.addEventListener('change', () => {
     void persistBooleanSetting(
@@ -1607,13 +1611,21 @@ export function createToolPanel({ api, store, onError = () => {} }) {
   autoFallbackDescription.textContent = '要先设好备用线路。连不上、上游 5xx、限流、密钥或余额出问题，或者线路一上来就把请求拒了（没花钱）时，'
     + '自动换一次，不弹报错；超时、审核拦截、图已经画好只是没下载下来的不换。会多花一次备用线路的钱';
   autoFallbackField.querySelector('span')?.append(autoFallbackDescription);
-  automationSection.append(autoField, promptOverrideField, smartRetryField, autoFallbackField, errorPopupField);
+  /* 存成 JPEG（2.16.0）：只在免服务端模式下有用，存图是浏览器这一端做的。 */
+  const saveAsJpegField = field('图存成 JPEG（省流量）', saveAsJpeg);
+  saveAsJpegField.classList.add('stia-switch-field', 'stia-switch-field--row');
+  const saveAsJpegDescription = document.createElement('small');
+  saveAsJpegDescription.textContent = '线路给的 PNG 先在手机上转成高画质 JPEG 再存进酒馆：一张图从几 MB 变成几百 KB，'
+    + '「存酒馆」这一步快得多、不容易断，以后看图也省流量。肉眼基本看不出差别；带透明底的图不转；已经存好的图不动';
+  saveAsJpegField.querySelector('span')?.append(saveAsJpegDescription);
+  automationSection.append(autoField, promptOverrideField, smartRetryField, autoFallbackField, errorPopupField, saveAsJpegField);
 
   /* 备用线路只在免服务端模式的 GPT 下有：NovelAI 只有一套配置，增强模式只有一个预设。 */
   function syncBackupControls() {
     const unavailable = generationProvider.value === 'novelai' || executionMode.value === 'server';
     backupField.hidden = unavailable;
     autoFallbackField.hidden = unavailable;
+    saveAsJpegField.hidden = executionMode.value === 'server';
   }
 
   const appearanceSection = document.createElement('section');
@@ -1995,6 +2007,7 @@ export function createToolPanel({ api, store, onError = () => {} }) {
         enablePromptOverrideRegenerate: enablePromptOverrideRegenerate.checked,
         enableSmartRetry: enableSmartRetry.checked,
         enableErrorPopup: enableErrorPopup.checked,
+        saveAsJpeg: saveAsJpeg.checked,
         generationProvider: provider,
         executionMode: requestedMode,
         allowHttp: allowHttp.checked,
@@ -2064,6 +2077,7 @@ export function createToolPanel({ api, store, onError = () => {} }) {
       enableSmartRetry.checked = settings.enableSmartRetry === true;
       enableErrorPopup.checked = settings.enableErrorPopup !== false;
       enableAutoFallback.checked = settings.enableAutoFallback === true;
+      saveAsJpeg.checked = settings.saveAsJpeg === true;
       themeMode.value = ['tavern', 'light', 'dark'].includes(settings.themeMode)
         ? settings.themeMode
         : 'tavern';

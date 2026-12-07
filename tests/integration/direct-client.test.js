@@ -2,8 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { resolveObjectURL } from 'node:buffer';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { IDBFactory } from 'fake-indexeddb';
 import { createHeldImages } from '../../src/ui/api/held-images.js';
+import { createUploadGzip } from '../../src/ui/api/upload-gzip.js';
 import { createDirectApiClient } from '../../src/ui/api/direct-client.js';
 import { createMemoryGalleryMetadataStore } from '../../src/ui/api/gallery-metadata-store.js';
 import { createMemoryAttemptStore } from '../../src/ui/api/attempt-store.js';
@@ -894,6 +896,10 @@ async function gatedClient(t, chat, {
   heldImages,
   /* 上传没成，隔多久再传：测试里不等。 */
   saveRetryDelaysMs = [0, 0],
+  /* 2.16.0 上传压缩：默认用客户端自己造的（记在 lineStorage 里）；想模拟「老浏览器压不了」就传一个 compress 为 null 的。 */
+  uploadGzip,
+  /* 2.16.0 存成 JPEG：(字节) => { bytes, mimeType, extension } 或 null。测试环境没有 canvas，要测就传假的。 */
+  recompressor,
 } = {}) {
   const tagStores = new Map();
   const chatTagStoreFactory = chatTagStore || (identity => {
@@ -905,6 +911,8 @@ async function gatedClient(t, chat, {
   const requests = [];
   const deletedPaths = [];
   const uploads = [];
+  /* 每次上传实际发出去的样子：{ gzip: 压着发的, bytes: 发了多少字节 }，和 uploads 一一对应。 */
+  const sent = [];
   const edits = [];
   const served = [];
   let release;
@@ -913,8 +921,12 @@ async function gatedClient(t, chat, {
   const started = new Promise(resolve => { markStarted = resolve; });
   globalThis.fetch = async (url, options = {}) => {
     if (url === '/api/images/upload') {
-      const body = JSON.parse(options.body);
+      /* 和真的酒馆一样：带着 Content-Encoding: gzip 的先解开。 */
+      const gzip = options.headers?.['Content-Encoding'] === 'gzip';
+      assert.equal(typeof options.body === 'string', !gzip, '压着发的是字节，不压的是文字');
+      const body = JSON.parse(gzip ? gunzipSync(options.body).toString('utf8') : options.body);
       uploads.push(body);
+      sent.push({ gzip, bytes: gzip ? options.body.byteLength : options.body.length });
       const custom = await uploadReply?.(body, options, uploads.length);
       if (custom) return custom;
       return response(200, { path: `user/images/${body.ch_name || 'st-image-atelier'}/${body.filename}.${body.format}` });
@@ -968,13 +980,15 @@ async function gatedClient(t, chat, {
     ...(nowMs ? { nowMs } : {}),
     ...(heldImages ? { heldImages } : {}),
     saveRetryDelaysMs,
+    ...(uploadGzip ? { uploadGzip } : {}),
+    ...(recompressor ? { recompressor } : {}),
   });
   await client.updatePreset({
     baseUrl: 'https://upstream.test',
     apiKey: 'sk-test',
     selectedModel: 'gpt-image-1',
   });
-  return { client, requests, release, started, deletedPaths, uploads, edits, served, attemptStore, galleryStore, tagStores };
+  return { client, requests, release, started, deletedPaths, uploads, sent, edits, served, attemptStore, galleryStore, tagStores };
 }
 
 function memoryLineStorage() {
@@ -2851,7 +2865,9 @@ test('2.12.0 生成步骤：一步步报给卡片，记下每一步是第几毫�
   assert.equal(attempt.stage, 'done');
   assert.deepEqual(attempt.stageLog[0], ['prepare', 0]);
   assert.equal(attempt.stageLog.find(([name]) => name === 'receive')[1], 120_000, '等线路等了两分钟');
-  assert.deepEqual(inline.seen.map(([stage]) => stage), ['prepare', 'wait', 'receive', 'save'], '每进一步都报给卡片');
+  /* 2.16.0 起存酒馆这一步会多报一次（带上这回要传多少）：同一步连着报的算一次。 */
+  const entered = inline.seen.map(([stage]) => stage).filter((stage, index, all) => stage !== all[index - 1]);
+  assert.deepEqual(entered, ['prepare', 'wait', 'receive', 'save'], '每进一步都报给卡片');
   assert.ok(inline.seen.every(([, status]) => ['generating', 'downloading', 'saving'].includes(status)));
   assert.deepEqual(inline.attemptStore.get(attempt.attemptId).stageLog, attempt.stageLog, '落进记录里，诊断信息看得到');
 
@@ -3275,4 +3291,268 @@ test('2.15.0 正常存进酒馆的：设备上不留；一键删除卡片时，�
   assert.equal((await held.summary()).length, 1);
   await stuck.client.forgetTag(stuck.tagId);
   assert.deepEqual(await held.summary(), []);
+});
+
+/* ---------- 2.16.0 存酒馆省流量：传之前先压一下；可选存成 JPEG ---------- */
+
+/* 一张「大图」：PNG 的头 + 六万字节乱码（乱码压不动，和真图一样）。测试里那张几十字节的小图不够大，不会压。 */
+const BIG_PNG = Buffer.concat([Buffer.from(PNG_BASE64, 'base64').subarray(0, 33), crypto.randomBytes(60_000)]);
+const BIG_PNG_BASE64 = BIG_PNG.toString('base64');
+const bigImage = () => response(200, { data: [{ b64_json: BIG_PNG_BASE64 }] });
+const gzipped = options => options.headers?.['Content-Encoding'] === 'gzip';
+
+test('2.16.0 大图压着传：酒馆解开和不压的一字不差，少传两成以上；小请求不压；卡片和诊断信息里看得到传了多少', async t => {
+  const made = await saveClient(t, { generationReply: bigImage });
+  const progress = [];
+  const attempt = await made.draw({ onProgress: value => progress.push(value) });
+  assert.equal(attempt.status, 'succeeded');
+  assert.equal(made.uploads.length, 1);
+  assert.equal(made.sent[0].gzip, true);
+  assert.equal(made.uploads[0].image, BIG_PNG_BASE64, '解开以后图一字节不差');
+  assert.equal(made.uploads[0].format, 'png');
+  assert.equal(made.uploads[0].ch_name, 'st-image-atelier');
+  const plain = JSON.stringify(made.uploads[0]).length;
+  assert.ok(made.sent[0].bytes < plain * 0.8, `压完 ${made.sent[0].bytes}，不压 ${plain}`);
+  assert.ok(made.sent[0].bytes > BIG_PNG.byteLength * 0.95, '图本身压不动，省下的是 base64 多出来的那三分之一');
+
+  /* 传了多少记在这次生成上：正在存的时候卡片就拿得到。 */
+  assert.deepEqual(attempt.upload, { bytes: made.sent[0].bytes, imageBytes: BIG_PNG.byteLength, gzip: true, jpeg: false });
+  const saving = progress.filter(value => value.stage === 'save' && value.upload);
+  assert.ok(saving.length >= 1);
+  assert.equal(saving[0].status, 'downloading');
+  assert.equal(saving[0].upload.bytes, made.sent[0].bytes);
+  const report = await made.client.diagnostics();
+  assert.deepEqual(report.attempts[0].upload, attempt.upload);
+  assert.deepEqual(
+    { supported: report.uploadGzip.supported, proven: report.uploadGzip.proven, off: report.uploadGzip.off },
+    { supported: true, proven: true, off: false },
+  );
+
+  /* 小请求（测试里那张几十字节的图）不压。 */
+  const small = await saveClient(t);
+  const smallAttempt = await small.draw();
+  assert.equal(small.sent[0].gzip, false);
+  assert.equal(smallAttempt.upload.gzip, false);
+  assert.equal(smallAttempt.upload.bytes, JSON.stringify(small.uploads[0]).length);
+});
+
+test('2.16.0 老浏览器压不了：照原样传', async t => {
+  const made = await saveClient(t, { generationReply: bigImage, uploadGzip: createUploadGzip({ storage: null, compress: null }) });
+  assert.equal((await made.draw()).status, 'succeeded');
+  assert.deepEqual(made.sent.map(item => item.gzip), [false]);
+  assert.equal(made.uploads[0].image, BIG_PNG_BASE64);
+  assert.equal((await made.client.diagnostics()).uploadGzip.supported, false);
+});
+
+test('2.16.0 酒馆不认压缩：当场不压再传一遍就成，不算「网断了」；记在设备上，之后（刷新页面也一样）直接不压', async t => {
+  const lineStorage = memoryLineStorage();
+  const setup = saveSetup();
+  const refuse = (body, options) => (gzipped(options) ? response(415, { error: 'unsupported content encoding "gzip"' }) : null);
+  const made = await saveClient(t, { generationReply: bigImage, lineStorage, uploadReply: refuse }, setup);
+  const progress = [];
+  const attempt = await made.draw({ onProgress: value => progress.push(value) });
+  assert.equal(attempt.status, 'succeeded');
+  assert.deepEqual(made.sent.map(item => item.gzip), [true, false]);
+  assert.equal(made.uploads[0].filename, made.uploads[1].filename, '同一个文件名，不会多出一张');
+  assert.equal(progress.some(value => /再传/.test(value.statusMessage || '')), false, '不是网断，卡片上不说「正在再传」');
+  assert.equal(attempt.upload.gzip, false);
+  assert.equal(attempt.upload.bytes, JSON.stringify(made.uploads[1]).length, '记的是最后真传上去的那一遍');
+  const state = (await made.client.diagnostics()).uploadGzip;
+  assert.equal(state.off, true);
+  assert.match(state.reason, /HTTP 415/);
+
+  /* 重新载入页面（同一台设备）：直接不压，不再白传一遍。 */
+  const next = saveSetup();
+  const after = await saveClient(t, { generationReply: bigImage, lineStorage, uploadReply: refuse }, next);
+  assert.equal((await after.draw()).status, 'succeeded');
+  assert.deepEqual(after.sent.map(item => item.gzip), [false]);
+});
+
+test('2.16.0 压着被拒、不压也一样被拒：和压缩没关系，照原来的错报，压缩不停用', async t => {
+  const made = await saveClient(t, { generationReply: bigImage, uploadReply: () => response(500, { error: '磁盘满了' }) });
+  await assert.rejects(made.draw(), error => error.code === 'LOCAL_SAVE_FAILED' && /磁盘满了/.test(error.details));
+  assert.deepEqual(made.sent.map(item => item.gzip), [true, false], '酒馆明确拒收的不反复重传');
+  const state = (await made.client.diagnostics()).uploadGzip;
+  assert.equal(state.off, false);
+  assert.equal(state.proven, false);
+});
+
+test('2.16.0 还没成过时最后一遍不压：压着传不上、不压就上去了，图照样存好；这样两回以后停用压缩', async t => {
+  const lineStorage = memoryLineStorage();
+  /* 中间有一层只要是压着的就断开。 */
+  const dropGzip = (body, options) => (gzipped(options) ? offline() : null);
+  const first = await saveClient(t, { generationReply: bigImage, lineStorage, uploadReply: dropGzip });
+  assert.equal((await first.draw()).status, 'succeeded');
+  assert.deepEqual(first.sent.map(item => item.gzip), [true, true, false]);
+  assert.equal(first.uploads[2].image, BIG_PNG_BASE64);
+  let state = (await first.client.diagnostics()).uploadGzip;
+  assert.deepEqual({ off: state.off, suspects: state.suspects }, { off: false, suspects: 1 }, '一回可能只是网不好');
+
+  const second = await saveClient(t, { generationReply: bigImage, lineStorage, uploadReply: dropGzip });
+  assert.equal((await second.draw()).status, 'succeeded');
+  assert.deepEqual(second.sent.map(item => item.gzip), [true, true, false]);
+  state = (await second.client.diagnostics()).uploadGzip;
+  assert.equal(state.off, true);
+
+  const third = await saveClient(t, { generationReply: bigImage, lineStorage, uploadReply: dropGzip });
+  assert.equal((await third.draw()).status, 'succeeded');
+  assert.deepEqual(third.sent.map(item => item.gzip), [false], '停用以后一遍就成');
+});
+
+test('2.16.0 压着成过以后每一遍都压；有一回压着三遍都没上去，下回最后一遍又会不压', async t => {
+  const lineStorage = memoryLineStorage();
+  const held = createHeldImages({ indexedDB: new IDBFactory() });
+  const fine = await saveClient(t, { generationReply: bigImage, lineStorage });
+  assert.equal((await fine.draw()).status, 'succeeded');
+
+  let online = false;
+  const flaky = await saveClient(t, { generationReply: bigImage, lineStorage, heldImages: held, uploadReply: () => (online ? null : offline()) });
+  await assert.rejects(flaky.draw(), error => error.code === 'LOCAL_SAVE_FAILED');
+  assert.deepEqual(flaky.sent.map(item => item.gzip), [true, true, true], '成过了：三遍都压着传');
+  const attempt = await flaky.attempt();
+  assert.equal(attempt.heldImages, 1);
+  assert.equal((await flaky.client.diagnostics()).uploadGzip.proven, false);
+
+  /* 网好了「再存一次」：压着一遍就成，又算成过；留在设备上的还是原图。 */
+  online = true;
+  const done = await flaky.client.redownload(attempt.attemptId);
+  assert.equal(done.status, 'succeeded');
+  assert.deepEqual(flaky.sent.map(item => item.gzip), [true, true, true, true]);
+  assert.equal(flaky.uploads.at(-1).image, BIG_PNG_BASE64);
+  assert.equal(done.upload.gzip, true);
+  assert.equal(done.upload.bytes, flaky.sent.at(-1).bytes);
+  assert.equal((await flaky.client.diagnostics()).uploadGzip.proven, true);
+});
+
+test('2.16.0 压到一半点了取消：当场停，不往酒馆发', async t => {
+  let markPacking;
+  const packing = new Promise(resolve => { markPacking = resolve; });
+  let finishPacking;
+  const slow = createUploadGzip({
+    storage: null,
+    /* 压得慢：等测试放行才给出压好的那份（是真的 gzip，酒馆收得下）。 */
+    compress: text => new Promise(resolve => {
+      markPacking();
+      finishPacking = () => resolve(new Uint8Array(gzipSync(text)));
+    }),
+  });
+  const held = createHeldImages({ indexedDB: new IDBFactory() });
+  const made = await saveClient(t, { generationReply: bigImage, uploadGzip: slow, heldImages: held });
+  const input = generationInput(made.tagId, made.messageUuid);
+  const pending = made.client.generate(input);
+  await packing;
+  await made.client.cancel(input.attemptId);
+  finishPacking();
+  const attempt = await pending;
+  assert.equal(made.uploads.length, 0);
+  assert.equal(attempt.status, 'failed', '图已经拿到：不算「已取消」，留在设备上');
+  assert.equal(attempt.heldImages, 1);
+});
+
+/* 假的转换器：认得出是 PNG 就给一张小得多的「JPEG」。 */
+const JPEG_BYTES = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 0xff, 0xd9]);
+function fakeRecompressor(reply = () => ({ bytes: JPEG_BYTES, mimeType: 'image/jpeg', extension: 'jpg' })) {
+  const calls = [];
+  const recompressor = async bytes => {
+    calls.push(bytes);
+    return reply(bytes);
+  };
+  return { calls, recompressor };
+}
+
+test('2.16.0 「存成 JPEG」默认关：线路给什么存什么；开了以后 PNG 转成 JPEG 再传，画廊记的是存下来的那张', async t => {
+  const fake = fakeRecompressor();
+  const made = await saveClient(t, { generationReply: bigImage, recompressor: fake.recompressor });
+  assert.equal((await made.client.getSettings()).saveAsJpeg, false);
+  assert.equal((await made.draw()).status, 'succeeded');
+  assert.equal(fake.calls.length, 0);
+  assert.equal(made.uploads[0].format, 'png');
+
+  assert.equal((await made.client.updateSettings({ saveAsJpeg: true })).saveAsJpeg, true);
+  const next = saveSetup();
+  made.chat.push(...next.chat);
+  const attempt = await made.client.generate(generationInput(next.tagId, next.messageUuid));
+  assert.equal(attempt.status, 'succeeded');
+  assert.equal(fake.calls.length, 1);
+  assert.equal(Buffer.from(fake.calls[0]).equals(BIG_PNG), true, '拿去转的是线路给的原图');
+  const upload = made.uploads.at(-1);
+  assert.equal(upload.format, 'jpg');
+  assert.equal(upload.image, Buffer.from(JPEG_BYTES).toString('base64'));
+  assert.deepEqual(attempt.upload, { bytes: JSON.stringify(upload).length, imageBytes: BIG_PNG.byteLength, gzip: false, jpeg: true });
+  const record = (await made.client.galleryMetadata()).items.find(item => item.resultId === attempt.resultIds[0]);
+  assert.equal(record.mimeType, 'image/jpeg');
+  assert.equal(record.byteSize, JPEG_BYTES.byteLength);
+  assert.match(record.localRelativePath, /\.jpg$/);
+});
+
+test('2.16.0 「存成 JPEG」不该转、转不了的照原样存：本来就是 JPEG 的不碰；带透明的、转换出错的、给回来不是 JPEG 的都存原图', async t => {
+  const replies = [
+    () => null,
+    () => { throw new Error('画布坏了'); },
+    () => ({ bytes: new Uint8Array(BIG_PNG.subarray(0, 40)), mimeType: 'image/jpeg', extension: 'jpg' }),
+  ];
+  for (const reply of replies) {
+    const fake = fakeRecompressor(reply);
+    const made = await saveClient(t, { generationReply: bigImage, recompressor: fake.recompressor });
+    await made.client.updateSettings({ saveAsJpeg: true });
+    const attempt = await made.draw();
+    assert.equal(attempt.status, 'succeeded');
+    assert.equal(fake.calls.length, 1);
+    assert.equal(made.uploads[0].format, 'png');
+    assert.equal(made.uploads[0].image, BIG_PNG_BASE64);
+    assert.equal(attempt.upload.jpeg, false);
+  }
+  const jpegLine = () => response(200, { data: [{ b64_json: Buffer.from(JPEG_BYTES).toString('base64') }] });
+  const fake = fakeRecompressor();
+  const made = await saveClient(t, { generationReply: jpegLine, recompressor: fake.recompressor });
+  await made.client.updateSettings({ saveAsJpeg: true });
+  assert.equal((await made.draw()).status, 'succeeded');
+  assert.equal(fake.calls.length, 0, '线路给的已经是 JPEG');
+  assert.equal(made.uploads[0].format, 'jpg');
+});
+
+test('2.16.0 「存成 JPEG」时没传上去：留在设备上的还是线路给的原图；「再存一次」照样转了再传', async t => {
+  let online = false;
+  const held = createHeldImages({ indexedDB: new IDBFactory() });
+  const fake = fakeRecompressor();
+  const made = await saveClient(t, {
+    generationReply: bigImage,
+    recompressor: fake.recompressor,
+    heldImages: held,
+    uploadReply: () => (online ? null : offline()),
+  });
+  await made.client.updateSettings({ saveAsJpeg: true });
+  await assert.rejects(made.draw(), error => error.code === 'LOCAL_SAVE_FAILED');
+  const attempt = await made.attempt();
+  assert.equal(attempt.heldImages, 1);
+  const [kept] = await held.get(attempt.attemptId);
+  assert.equal(Buffer.from(kept.bytes).equals(BIG_PNG), true);
+  assert.equal(kept.mimeType, 'image/png');
+
+  online = true;
+  const done = await made.client.redownload(attempt.attemptId);
+  assert.equal(done.status, 'succeeded');
+  assert.equal(made.uploads.at(-1).format, 'jpg');
+  assert.equal(done.upload.jpeg, true);
+  assert.equal((await made.client.galleryMetadata()).items[0].mimeType, 'image/jpeg');
+
+  /* 出图时还没开、图留在了设备上；之后开了开关再「再存一次」：这回传的是 JPEG，记录跟着换成这一回的。 */
+  online = false;
+  const later = await saveClient(t, {
+    generationReply: bigImage,
+    recompressor: fake.recompressor,
+    heldImages: held,
+    uploadReply: () => (online ? null : offline()),
+  });
+  await assert.rejects(later.draw(), error => error.code === 'LOCAL_SAVE_FAILED');
+  const stuck = await later.attempt();
+  assert.equal(stuck.upload.jpeg, false);
+  assert.equal(stuck.upload.imageBytes, BIG_PNG.byteLength);
+  await later.client.updateSettings({ saveAsJpeg: true });
+  online = true;
+  const resaved = await later.client.redownload(stuck.attemptId);
+  assert.equal(resaved.status, 'succeeded');
+  const last = later.uploads.at(-1);
+  assert.equal(last.format, 'jpg');
+  assert.deepEqual(resaved.upload, { bytes: JSON.stringify(last).length, imageBytes: BIG_PNG.byteLength, gzip: false, jpeg: true });
 });
