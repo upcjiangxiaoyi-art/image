@@ -992,18 +992,71 @@ export function createDirectApiClient({
     }
     const where = host ? `在 ${host} 上` : '';
     if (inline === 'asked') {
-      return `生图成功了，但这条线路没按要求把图片本身传回来，只给了一个链接${where ? `（${where}）` : ''}，浏览器下载不了它。`
+      return `生图成功了，但这条线路没按要求把图片本身传回来，只给了一个链接${where ? `（${where}）` : ''}，浏览器下载不了它，让酒馆代为下载也没成。`
         + '画笺已经要求 b64_json 了，是线路没照办：换一个模型或换一条线路';
     }
     if (inline === 'dropped') {
       return `生图成功了，但这条线路不认 response_format 参数，去掉之后它只给了一个链接${where ? `（${where}）` : ''}，`
-        + '浏览器下载不了它：换一个模型或换一条线路';
+        + '浏览器下载不了它，让酒馆代为下载也没成：换一个模型或换一条线路';
     }
-    return `生图成功了，但浏览器下载不了上游返回的图片（${where ? `${where}；` : ''}图床没开 CORS 或有跳转）；`
+    return `生图成功了，但浏览器下载不了上游返回的图片（${where ? `${where}；` : ''}图床没开 CORS 或有跳转），让酒馆代为下载也没成；`
       + '请在“高级设置”把「图片返回格式」设为 b64_json 内嵌返回';
   }
 
-  async function bytesFromSource(source, signal, inline = '') {
+  /* 跑一次下载：最多等「下载超时」那么久，中途取消了当场停。 */
+  async function timedDownload(signal, run) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(new Error('timeout')), namespace.settings.downloadTimeoutMs);
+    const abort = () => controller.abort(signal.reason);
+    signal?.addEventListener('abort', abort, { once: true });
+    try {
+      return await run(controller.signal);
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
+    }
+  }
+
+  /* 浏览器自己去下线路给的图片链接。 */
+  function downloadDirect(url, signal) {
+    return timedDownload(signal, async inner => {
+      const response = await fetch(url, { signal: inner, redirect: 'error' });
+      if (!response.ok) {
+        throw new DirectError('IMAGE_DOWNLOAD_FAILED', `HTTP ${response.status}`, response.status, true);
+      }
+      const length = Number(response.headers.get('content-length') || 0);
+      if (length > namespace.settings.maxImageBytes) {
+        throw new DirectError('IMAGE_DOWNLOAD_FAILED', `图片超过 ${Math.round(namespace.settings.maxImageBytes / 1024 / 1024)} MB`, 413);
+      }
+      return new Uint8Array(await response.arrayBuffer());
+    });
+  }
+
+  /* 让酒馆代为下载（2.17.0）。有的图床不许网页里的脚本下载它的图（没开跨域，比如火山引擎 TOS 上的 seedream 图）：
+     浏览器这头怎么都拿不到，酒馆那头是服务器，没有跨域这回事。用的是酒馆自带的「访问网页」接口，
+     html: false 时它把链接的内容原样传回来。酒馆自己会拦内网地址。老版本酒馆没有这个用法，会回错，那就照下载失败报。 */
+  function downloadViaTavern(url, signal) {
+    return timedDownload(signal, async inner => {
+      const response = await fetch('/api/search/visit', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: compat.headers(),
+        body: JSON.stringify({ url, html: false }),
+        signal: inner,
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (!detectImageType(bytes)) throw new Error('酒馆传回来的不是图片');
+      return bytes;
+    });
+  }
+
+  /* 浏览器下不了、酒馆下得了的图床（主机名）：这次打开页面期间记着，之后的图直接让酒馆下，不白试一次。 */
+  const tavernOnlyHosts = new Set();
+
+  /* 把一个来源变成图片字节。线路给的是链接时：浏览器先自己下，下不了（被跨域拦住、连不上、超时、图床回错）
+     就让酒馆代为下载；两头都不行才算下载失败。onDetour()：要改让酒馆下了，卡片上说一声。 */
+  async function bytesFromSource(source, signal, inline = '', { onDetour } = {}) {
     if (source.sourceType === 'base64') {
       try {
         return base64ToBytes(source.value);
@@ -1011,37 +1064,48 @@ export function createDirectApiClient({
         throw new DirectError('UPSTREAM_RESPONSE_INVALID', error?.message || 'Base64 解码失败');
       }
     }
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(new Error('timeout')), namespace.settings.downloadTimeoutMs);
-    const abort = () => controller.abort(signal.reason);
-    signal?.addEventListener('abort', abort, { once: true });
+    const url = source.value;
+    /* 浏览器的报错里万一带着链接原文（常带签名），不写进记录。 */
+    const said = error => String(error?.message || 'Failed to fetch').split(url).join('[图片链接]');
+    let host = '';
     try {
-      const response = await fetch(source.value, {
-        signal: controller.signal,
-        redirect: 'error',
-      });
-      if (!response.ok) {
-        throw new DirectError('IMAGE_DOWNLOAD_FAILED', `HTTP ${response.status}`, response.status, true);
+      host = new URL(url).host;
+    } catch {
+      // 不像个网址：不记主机名。
+    }
+    let directError = null;
+    if (!tavernOnlyHosts.has(host)) {
+      try {
+        return await downloadDirect(url, signal);
+      } catch (error) {
+        /* 取消了、图太大：酒馆再下一遍也一样。 */
+        if (signal?.aborted || (error instanceof DirectError && error.status === 413)) throw error;
+        directError = error;
       }
-      const length = Number(response.headers.get('content-length') || 0);
-      if (length > namespace.settings.maxImageBytes) {
-        throw new DirectError('IMAGE_DOWNLOAD_FAILED', `图片超过 ${Math.round(namespace.settings.maxImageBytes / 1024 / 1024)} MB`);
-      }
-      return new Uint8Array(await response.arrayBuffer());
+    }
+    try {
+      await onDetour?.();
+      const bytes = await downloadViaTavern(url, signal);
+      if (host) tavernOnlyHosts.add(host);
+      source.via = 'tavern';
+      return bytes;
     } catch (error) {
-      if (error instanceof DirectError) throw error;
       if (signal?.aborted) throw error;
+      tavernOnlyHosts.delete(host);
+      const tavernSaid = `让酒馆代为下载也没成：${said(error)}`;
+      /* 图床明确回了错（链接过期之类）：还按原来的错报，带上酒馆那头的结果。 */
+      if (directError instanceof DirectError) {
+        throw new DirectError(directError.code, `${directError.details}；${tavernSaid}`, directError.status, directError.retryable);
+      }
       throw new DirectError(
         'DIRECT_FETCH_BLOCKED',
-        /* 浏览器的报错里万一带着链接原文（常带签名），不写进记录。 */
-        `无法下载图片，可能被浏览器 CORS 阻止：${String(error?.message || 'Failed to fetch').split(source.value).join('[图片链接]')}`,
+        directError
+          ? `无法下载图片，可能被浏览器 CORS 阻止：${said(directError)}；${tavernSaid}`
+          : `无法下载图片：这个图床浏览器下不了，${tavernSaid}`,
         0,
         true,
-        downloadAdvice(source.value, inline),
+        downloadAdvice(url, inline),
       );
-    } finally {
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', abort);
     }
   }
 
@@ -1063,8 +1127,9 @@ export function createDirectApiClient({
   }
 
   /* hooks：enter(步骤名) 走到哪一步了；beforeSave() 图片字节到手、马上要传了；onRetry 见 uploadImage；
-     onSend(source, { bytes, gzip, imageBytes, jpeg })：这张图这一遍实际要传多少、原图多大、有没有转成 JPEG。 */
-  async function saveSource(source, input, attempt, signal, inline = '', { enter = () => {}, beforeSave = () => {}, onRetry, onSend } = {}) {
+     onSend(source, { bytes, gzip, imageBytes, jpeg })：这张图这一遍实际要传多少、原图多大、有没有转成 JPEG；
+     onDetour()：浏览器下不了线路给的链接，要改让酒馆代为下载了（见 bytesFromSource）。 */
+  async function saveSource(source, input, attempt, signal, inline = '', { enter = () => {}, beforeSave = () => {}, onRetry, onSend, onDetour } = {}) {
     let payload;
     if (source.bytes instanceof Uint8Array) {
       /* 留在设备上的图再存一次：字节是现成的。 */
@@ -1073,7 +1138,9 @@ export function createDirectApiClient({
       payload = inspectBase64Image(source.value);
     } else {
       enter('download');
-      const bytes = await bytesFromSource(source, signal, inline);
+      const bytes = await bytesFromSource(source, signal, inline, { onDetour });
+      /* 图床不让浏览器下、是酒馆代为下载的：记一笔，诊断信息里看得到。 */
+      if (source.via === 'tavern') attempt.downloadVia = 'tavern';
       /* 下好的字节记在来源上：传不进酒馆时把它留在设备上，不用再下载一遍。 */
       source.bytes = bytes;
       payload = { image: '', bytes, byteLength: bytes.byteLength, type: detectImageType(bytes) };
@@ -1747,6 +1814,22 @@ export function createDirectApiClient({
       await persist({ persist: false });
       input.onProgress?.(clone(attempt));
     };
+    /* 浏览器下不了线路给的链接、改让酒馆代为下载：卡片上说一声；到存酒馆那一步就收起。 */
+    let detourNoted = false;
+    const onDetour = async () => {
+      detourNoted = true;
+      retryNoted = true;
+      attempt.statusMessage = '这个图床不让浏览器直接下载，正在让酒馆代为下载…';
+      await persist({ persist: false });
+      input.onProgress?.(clone(attempt));
+    };
+    const enterSaving = stage => {
+      if (stage === 'save' && detourNoted) {
+        detourNoted = false;
+        attempt.statusMessage = null;
+      }
+      enter(stage);
+    };
     /* 这次生成往酒馆传了多少：卡片上、诊断信息里看得到省了没有。 */
     const noteSend = uploadNoter(attempt, async () => {
       await persist({ persist: false });
@@ -1818,7 +1901,7 @@ export function createDirectApiClient({
             ? 'asked'
             : '';
       /* beforeSave：每张图要往酒馆传之前，先看能不能把这次的图在设备上留一份（见 holdNow）。 */
-      const hooks = { enter, beforeSave: holdNow, onRetry: onSaveRetry, onSend: noteSend };
+      const hooks = { enter: enterSaving, beforeSave: holdNow, onRetry: onSaveRetry, onSend: noteSend, onDetour };
       for (const source of sources) {
         if (controller.signal.aborted) throw controller.signal.reason || new Error('cancelled');
         saved.push(await saveSource(source, input, attempt, controller.signal, inline, hooks));
@@ -2838,6 +2921,7 @@ export function createDirectApiClient({
           referenceCount: attempt.references?.length || 0,
           resultCount: attempt.resultIds?.length || 0,
           heldImages: Number(attempt.heldImages) || 0,
+          downloadVia: attempt.downloadVia === 'tavern' ? 'tavern' : '',
           upload: attempt.upload
             ? {
               bytes: Number(attempt.upload.bytes) || 0,

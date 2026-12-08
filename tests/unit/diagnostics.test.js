@@ -221,3 +221,12 @@ test('2.16.0 诊断信息里写着上传压缩在不在用、为什么停了；�
   assert.match(buildDiagnostics(fixture()), /存成 JPEG 关/);
   assert.match(buildDiagnostics(fixture({ settings: { ...fixture().settings, saveAsJpeg: true } })), /存成 JPEG 开/);
 });
+
+test('2.17.0 诊断信息里写着哪次生成的图是酒馆代为下载的；浏览器自己下的不写', () => {
+  const attempt = {
+    attemptId: 'a9', status: 'succeeded', requestMode: 'manual', provider: 'openai', presetNameSnapshot: '回', model: 'seedream-5-5',
+    parameters: { size: '1024x1792' }, createdAt: '2026-11-18T06:01:10.000Z', completedAt: '2026-11-18T06:03:10.000Z', resultIds: ['r1'],
+  };
+  assert.match(buildDiagnostics(fixture({ attempts: [{ ...attempt, downloadVia: 'tavern' }] })), /   下载：图床不让浏览器直接下，是酒馆代为下载的/);
+  assert.equal(buildDiagnostics(fixture({ attempts: [attempt] })).includes('酒馆代为下载'), false);
+});

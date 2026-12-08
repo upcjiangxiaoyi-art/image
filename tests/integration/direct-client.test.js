@@ -900,6 +900,8 @@ async function gatedClient(t, chat, {
   uploadGzip,
   /* 2.16.0 存成 JPEG：(字节) => { bytes, mimeType, extension } 或 null。测试环境没有 canvas，要测就传假的。 */
   recompressor,
+  /* 2.17.0 酒馆代为下载（/api/search/visit）怎么回：(请求体, 请求选项) => Response；不给就是酒馆也下不了（HTTP 500）。 */
+  visitReply,
 } = {}) {
   const tagStores = new Map();
   const chatTagStoreFactory = chatTagStore || (identity => {
@@ -913,6 +915,8 @@ async function gatedClient(t, chat, {
   const uploads = [];
   /* 每次上传实际发出去的样子：{ gzip: 压着发的, bytes: 发了多少字节 }，和 uploads 一一对应。 */
   const sent = [];
+  /* 让酒馆代为下载的请求体，一次一条。 */
+  const visits = [];
   const edits = [];
   const served = [];
   let release;
@@ -934,6 +938,11 @@ async function gatedClient(t, chat, {
     if (url === '/api/images/delete') {
       deletedPaths.push(JSON.parse(options.body).path);
       return response(200, {});
+    }
+    if (url === '/api/search/visit') {
+      const body = JSON.parse(options.body);
+      visits.push(body);
+      return (await visitReply?.(body, options)) || new Response('', { status: 500 });
     }
     if (String(url).endsWith('/v1/images/generations')) {
       requests.push(JSON.parse(options.body));
@@ -988,7 +997,7 @@ async function gatedClient(t, chat, {
     apiKey: 'sk-test',
     selectedModel: 'gpt-image-1',
   });
-  return { client, requests, release, started, deletedPaths, uploads, sent, edits, served, attemptStore, galleryStore, tagStores };
+  return { client, requests, release, started, deletedPaths, uploads, sent, visits, edits, served, attemptStore, galleryStore, tagStores };
 }
 
 function memoryLineStorage() {
@@ -3555,4 +3564,136 @@ test('2.16.0 「存成 JPEG」时没传上去：留在设备上的还是线路�
   const last = later.uploads.at(-1);
   assert.equal(last.format, 'jpg');
   assert.deepEqual(resaved.upload, { bytes: JSON.stringify(last).length, imageBytes: BIG_PNG.byteLength, gzip: false, jpeg: true });
+});
+
+/* ---------- 2.17.0 图床不让浏览器下载（没开跨域）时，让酒馆代为下载 ---------- */
+
+const TOS_LINK = 'https://ark-acg.tos.example/private/a.jpeg?X-Tos-Signature=SIGNED';
+const tosLine = () => response(200, { data: [{ url: TOS_LINK }] });
+const pngReply = () => new Response(Buffer.from(PNG_BASE64, 'base64'), { status: 200, headers: { 'Content-Type': 'image/png' } });
+
+/* 图床：direct(url) 决定浏览器直接下时怎么样；返回 downloads 记下浏览器直接下了几次。 */
+function imageHost(t, direct = () => { throw new TypeError('Load failed'); }) {
+  const downloads = [];
+  const inner = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    if (String(url).startsWith('https://ark-acg.tos.example/')) {
+      downloads.push({ url: String(url), options });
+      return direct(String(url), options);
+    }
+    return inner(url, options);
+  };
+  t.after(() => { globalThis.fetch = inner; });
+  return downloads;
+}
+
+test('2.17.0 图床不让浏览器下载：让酒馆代为下载，照常存进酒馆和画廊；卡片上说一声；同一个图床之后直接走酒馆', async t => {
+  const made = await saveClient(t, { generationReply: tosLine, visitReply: pngReply });
+  const downloads = imageHost(t);
+  const progress = [];
+  const attempt = await made.draw({ onProgress: value => progress.push(value) });
+  assert.equal(attempt.status, 'succeeded');
+  assert.equal(downloads.length, 1, '先让浏览器自己下一次');
+  assert.deepEqual(made.visits, [{ url: TOS_LINK, html: false }], '再让酒馆下：要的是文件本身，不是网页');
+  assert.equal(made.uploads.length, 1);
+  assert.equal(made.uploads[0].image, PNG_BASE64, '酒馆下回来的图原样存进酒馆');
+  assert.equal(attempt.downloadVia, 'tavern');
+  assert.equal('remoteImages' in attempt, false);
+  assert.equal(attempt.statusMessage, null);
+  assert.equal((await made.client.galleryMetadata()).items.length, 1);
+  const detour = progress.filter(value => /酒馆代为下载/.test(value.statusMessage || ''));
+  assert.ok(detour.length >= 1, '下载这一步卡片上写着正在让酒馆代为下载');
+  assert.ok(detour.every(value => value.stage === 'download'), '到了存酒馆那一步就不写了');
+  assert.equal((await made.client.diagnostics()).attempts[0].downloadVia, 'tavern');
+
+  /* 这个图床浏览器下不了已经知道了：下一张不再白试一次。 */
+  const next = saveSetup();
+  made.chat.push(...next.chat);
+  const second = await made.client.generate(generationInput(next.tagId, next.messageUuid));
+  assert.equal(second.status, 'succeeded');
+  assert.equal(downloads.length, 1);
+  assert.equal(made.visits.length, 2);
+});
+
+test('2.17.0 浏览器自己下得了的图床：不经过酒馆', async t => {
+  const made = await saveClient(t, { generationReply: tosLine, visitReply: pngReply });
+  const downloads = imageHost(t, pngReply);
+  const attempt = await made.draw();
+  assert.equal(attempt.status, 'succeeded');
+  assert.equal(downloads.length, 1);
+  assert.equal(made.visits.length, 0);
+  assert.equal('downloadVia' in attempt, false);
+});
+
+test('2.17.0 浏览器下不了、酒馆也下不了：照原来那样报「图片下载失败」，说明两头都试过；链接留着，酒馆通了「再下载一次」就成', async t => {
+  let tavernWorks = false;
+  const made = await saveClient(t, { generationReply: tosLine, visitReply: () => (tavernWorks ? pngReply() : null) });
+  imageHost(t);
+  let caught = null;
+  await made.draw().catch(error => { caught = error; });
+  assert.equal(caught?.code, 'DIRECT_FETCH_BLOCKED');
+  assert.match(caught.message, /浏览器下载不了它，让酒馆代为下载也没成/);
+  assert.match(caught.details, /Load failed/);
+  assert.match(caught.details, /酒馆代为下载也没成：HTTP 500/);
+  assert.equal(/SIGNED|private\/a\.jpeg/.test(`${caught.message}${caught.details}`), false, '链接里主机名以外的部分不写出来');
+  let attempt = await made.attempt();
+  assert.equal(attempt.status, 'failed');
+  assert.deepEqual(attempt.remoteImages, [TOS_LINK]);
+  assert.equal('downloadVia' in attempt, false);
+  assert.equal(made.uploads.length, 0);
+
+  tavernWorks = true;
+  const done = await made.client.redownload(attempt.attemptId);
+  assert.equal(done.status, 'succeeded');
+  assert.equal(done.downloadVia, 'tavern');
+  assert.equal(made.requests.length, 1, '不重画、不扣钱');
+  assert.equal(made.uploads.at(-1).image, PNG_BASE64);
+});
+
+test('2.17.0 酒馆传回来的不是图片（报错页、老版本酒馆）：不往酒馆里存，照下载失败报', async t => {
+  const page = () => new Response('<html>blocked</html>', { status: 200, headers: { 'Content-Type': 'text/html' } });
+  const made = await saveClient(t, { generationReply: tosLine, visitReply: page });
+  imageHost(t);
+  await assert.rejects(made.draw(), error => error.code === 'DIRECT_FETCH_BLOCKED' && /不是图片/.test(error.details));
+  assert.equal(made.uploads.length, 0);
+});
+
+test('2.17.0 链接本身失效了（图床回 403）：酒馆也试一次；都不行就照原来的报 HTTP 403', async t => {
+  const expired = () => new Response('', { status: 403 });
+  const failing = await saveClient(t, { generationReply: tosLine });
+  imageHost(t, expired);
+  await assert.rejects(failing.draw(), error => error.code === 'IMAGE_DOWNLOAD_FAILED' && error.status === 403 && /HTTP 403/.test(error.details));
+  assert.equal(failing.visits.length, 1);
+
+  /* 图床只挡浏览器（防盗链）、酒馆那头下得了：照样存好。 */
+  const rescued = await saveClient(t, { generationReply: tosLine, visitReply: pngReply });
+  assert.equal((await rescued.draw()).status, 'succeeded');
+});
+
+test('2.17.0 图太大的不找酒馆再下一遍；酒馆代为下载时点取消，当场停', async t => {
+  const huge = () => new Response('x', { status: 200, headers: { 'Content-Length': String(900 * 1024 * 1024) } });
+  const big = await saveClient(t, { generationReply: tosLine, visitReply: pngReply });
+  imageHost(t, huge);
+  await assert.rejects(big.draw(), error => error.code === 'IMAGE_DOWNLOAD_FAILED' && /超过/.test(error.details));
+  assert.equal(big.visits.length, 0);
+
+  let markVisiting;
+  const visiting = new Promise(resolve => { markVisiting = resolve; });
+  let visitSignal = null;
+  const slow = await saveClient(t, {
+    generationReply: tosLine,
+    visitReply: (body, options) => new Promise((resolve, reject) => {
+      visitSignal = options.signal;
+      options.signal.addEventListener('abort', () => reject(options.signal.reason));
+      markVisiting();
+    }),
+  });
+  const input = generationInput(slow.tagId, slow.messageUuid);
+  const pending = slow.client.generate(input);
+  await visiting;
+  await slow.client.cancel(input.attemptId);
+  const attempt = await pending;
+  assert.equal(visitSignal.aborted, true);
+  assert.equal(attempt.status, 'cancelled');
+  assert.equal(slow.uploads.length, 0);
 });

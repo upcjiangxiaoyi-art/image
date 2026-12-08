@@ -196,6 +196,7 @@ function attemptLines(attempt, index, offsetMinutes) {
       : `   回退：重试时去掉了 ${names}`);
   }
   if (attempt.statusMessage) lines.push(`   状态：${oneLine(attempt.statusMessage)}`);
+  if (attempt.downloadVia === 'tavern') lines.push('   下载：图床不让浏览器直接下，是酒馆代为下载的');
   const upload = uploadLine(attempt.upload);
   if (upload) lines.push(upload);
   /* 每一步花了多久、断在哪一步：看得出是连不上、线路画太久，还是图回来以后下载、保存出的事。 */
