@@ -62,6 +62,35 @@ test('「调整后重绘」的面板不会比屏幕宽', async () => {
   assert.equal(styles.rule('.stia-prompt-override__panel').get('box-sizing'), 'border-box', '内边距算在宽度里：以前手机上左右各被切掉一条');
 });
 
+/* 2.17.1：手机上点「调整后重绘」只弹键盘、看不到弹窗。弹窗改成浏览器顶层的原生 <dialog>，
+   定位钉死（主题的通用 CSS 改不动），高度跟着「看得见的那一块屏幕」走，键盘出来就缩到键盘上面。 */
+test('「调整后重绘」的弹窗：定位钉死在屏幕上，高度跟着看得见的那一块，键盘出来不被盖住', async () => {
+  const styles = await readStyles();
+  const shell = styles.rule('.stia-prompt-override');
+  for (const [name, value] of [
+    ['position', 'fixed'], ['top', 'var(--stia-vv-top, 0px)'], ['left', '0'], ['width', '100%'],
+    ['height', 'var(--stia-vv-height, 100%)'], ['max-width', 'none'], ['max-height', '100%'], ['margin', '0'],
+    ['transform', 'none'], ['visibility', 'visible'], ['opacity', '1'],
+  ]) {
+    assert.equal(shell.get(name), `${value} !important`, name);
+  }
+  assert.equal(styles.rule('.stia-prompt-override[open]').get('display'), 'grid !important');
+  assert.equal(styles.rule('.stia-prompt-override:not([open])').get('display'), 'none !important', '没打开时不占地方、不挡点击');
+  assert.match(styles.rule('.stia-prompt-override::backdrop').get('background'), /rgb\(0 0 0 \/ \d+%\)/, '背景变暗交给浏览器的 ::backdrop');
+
+  const panel = styles.rule('.stia-prompt-override__panel');
+  assert.equal(panel.get('max-height'), '100%', '面板不会比看得见的那一块高');
+  assert.equal(panel.get('overflow'), 'auto');
+  assert.equal(panel.get('flex-direction'), 'column');
+  assert.equal(styles.rule('.stia-prompt-override .stia-prompt-override__main').get('flex'), '1 1 auto', '地方不够时让的是提示词输入框，按钮一直在');
+  assert.equal(styles.rule('.stia-prompt-override__panel > *').get('flex'), '0 0 auto');
+
+  /* 手机上不再贴着屏幕底（以前键盘一出来整个被盖住）。 */
+  const mobile = [...styles.css.matchAll(/@media \(max-width: 640px\) \{([\s\S]*?)\n\}/g)].map(match => match[1]).join('\n');
+  assert.doesNotMatch(mobile, /\.stia-prompt-override \{[^}]*align-items: end/);
+  assert.match(mobile, /\.stia-prompt-override\[data-keyboard="open"\] \{\s*padding-bottom: 8px;/);
+});
+
 test('按钮、分段开关用的中性色都从文字颜色兑出来，深色浅色主题各有一格「浮起来」的颜色', async () => {
   const styles = await readStyles();
   const base = styles.rule(':root');
