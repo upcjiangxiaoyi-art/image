@@ -204,6 +204,7 @@ export function createApiClient({
     /* 给别的扩展出图（2.18.0）：只走直连那边，见 direct-client.js 的 generateExternal。 */
     generateExternal: input => direct.generateExternal(input),
     externalReferenceSets: () => direct.externalReferenceSets(),
+    externalPresets: () => direct.externalPresets(),
     generate: input => {
       if (input.provider === 'novelai') return direct.generate(input);
       if (direct.mode() === 'server' && input.references?.length) {

@@ -162,6 +162,7 @@ if (atelier?.apiVersion >= 1) {
     ratio: 'portrait',              // 可省：square / portrait / landscape
     quality: 'high',                // 可省
     referenceSets: ['character'],   // 可省：组 id，或 'character'
+    preset: presetId,               // 可省（2.19.0）：点名用哪个 API 预设，id 从 atelier.presets() 里拿
     signal,                         // 可省：AbortSignal
   });
   // images[0] = { bytes: Uint8Array, mimeType, extension }；references = 每组实际带了几张
@@ -169,6 +170,7 @@ if (atelier?.apiVersion >= 1) {
 ```
 
 - 参考图按 `referenceSets` 的顺序带，同一张不重复，总共最多 4 张。点名的组不看「每张图自动带上参考图」开关，`'character'` 照开关走。NovelAI 没有参考图，给了也不带。
+- **单独用一个 API 预设（2.19.0）**：`preset` 给了预设 id，就用那个预设的地址、密钥、模型、尺寸和画质，参考图照带；画笺现在选的预设不动，也不会被切过去。这样可以给手机配一个小尺寸、低画质、出图快的预设，卡片出图继续用原来的。点名的预设一律走 GPT（画笺当前引擎是 NovelAI 也一样）；预设被删了就报错，不悄悄换成当前预设。`atelier.presets()` 给出 `{ presets: [{ id, name, model, size, quality }], active, provider }`，不给地址和密钥；2.18.0 没有这个函数，也不认 `preset`。
 - 它不碰聊天：不建卡片、不存进酒馆、不进画廊、不留生成记录。图片字节原样交回去，存在哪、怎么显示由调用方自己管。不替它存进画廊是有意的：画廊的自动清理会删文件，调用方把路径写进了自己的正文，删掉就成了死链。
 - 只有免服务端直连的 GPT 和 NovelAI 能用；画笺总开关关着、GPT 用着增强模式时直接报错，不发请求。
 - 出错时抛 `Error`：`message` 是能直接给人看的一句话，`code` 是画笺的错误码，`details` 是上游回的原话。

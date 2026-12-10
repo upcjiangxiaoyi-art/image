@@ -13,10 +13,16 @@
          ratio: 'portrait',              // 可省：square / portrait / landscape，按预设里的比例对应尺寸
          quality: 'high',                // 可省：不给就用预设默认画质
          referenceSets: ['character'],   // 可省：组 id，或 'character'（这个角色现在用的那组）
+         preset: presetId,               // 可省（2.19.0）：点名用哪个 API 预设，见下
          signal,                         // 可省：AbortSignal
        });
        // images[0] = { bytes: Uint8Array, mimeType, extension }
      }
+
+   2.19.0：可以点名用哪个 API 预设，不用画笺现在选的那个。先看 typeof atelier.presets === 'function'
+   （2.18.0 没有，给了 preset 也不认）：
+     const { presets, active, provider } = atelier.presets();   // presets: [{ id, name, model, size, quality }]
+   点名的预设走 GPT 这边，不管画笺现在的引擎是什么；预设不在了就报错，不悄悄换成当前预设。
 
    apiVersion 只在不兼容的改动时加一；加字段不算。出错时抛 Error：message 是能直接给人看的一句话，
    code 是画笺的错误码（API_KEY_MISSING、UPSTREAM_HTTP_ERROR……），details 是上游回的原话。 */
@@ -42,6 +48,10 @@ export function createExternalApi({ api, version }) {
     referenceSets() {
       return api.externalReferenceSets();
     },
+    /* { presets: [{ id, name, model, size, quality }], active: 画笺现在选的预设 id, provider: 现在的引擎 } */
+    presets() {
+      return api.externalPresets();
+    },
     /* { images: [{ bytes, mimeType, extension }], provider, presetName, model, size, references: [每组带了几张] } */
     async generate(input = {}) {
       try {
@@ -50,6 +60,7 @@ export function createExternalApi({ api, version }) {
           ratio: input.ratio,
           quality: input.quality,
           referenceSets: input.referenceSets,
+          preset: input.preset,
           signal: input.signal,
         });
       } catch (error) {

@@ -1678,14 +1678,21 @@ export function createDirectApiClient({
      referenceSets：要带哪几组参考图，按顺序；每项是组 id，或 'character'（这个角色现在用的那组，
      照「自动带上」开关走）。点名的组不看「自动带上」开关：是调用方明确要的。同一张不重复，最多
      MAX_PRESET_REFERENCES 张。NovelAI 没有参考图，给了也不带。
+     preset（2.19.0）：点名用哪个 API 预设（预设 id）。给了就用它的地址、密钥、模型、尺寸和画质走 GPT 这边，
+     不管画笺现在选的是哪个预设、哪个引擎：调用方可以单独配一个又小又快的预设，不动卡片出图用的那个。
+     点名的预设不在了就报错，不悄悄换成当前预设（那个可能贵得多）。不给就照旧用当前引擎和当前预设。
      返回 { images: [{ bytes, mimeType, extension }], provider, presetName, model, size, references: [每组带了几张] }。 */
-  async function generateExternal({ prompt, ratio, quality, referenceSets = [], signal } = {}) {
+  async function generateExternal({ prompt, ratio, quality, referenceSets = [], preset: presetId, signal } = {}) {
     const text = String(prompt || '').trim();
     if (!text) throw new DirectError('VALIDATION_FAILED', '提示词是空的', 400, false, '提示词是空的');
     if (namespace.settings.enabled === false) {
       throw new DirectError('VALIDATION_FAILED', '画笺关着', 400, false, '画笺的总开关关着，先在画笺里打开');
     }
-    const provider = namespace.settings.generationProvider || 'openai';
+    const wantedPreset = String(presetId || '').trim();
+    if (wantedPreset && !presetById(wantedPreset)) {
+      throw new DirectError('PRESET_NOT_CONFIGURED', '点名的 API 预设找不到', 400, false, '指定的那个 API 预设已经不在画笺里了，重新选一个');
+    }
+    const provider = wantedPreset ? 'openai' : (namespace.settings.generationProvider || 'openai');
     if (provider !== 'novelai' && namespace.settings.executionMode === 'server') {
       throw new DirectError('VALIDATION_FAILED', 'server mode', 400, false, '画笺现在是服务端插件模式，给别的扩展出图只支持「免服务端直连」');
     }
@@ -1714,7 +1721,7 @@ export function createDirectApiClient({
       sources = generated.sources;
       summary = { provider, presetName: artistPreset.name || 'NovelAI', model: novelAi.model, size: parameters.size, references: [] };
     } else {
-      const preset = clone(activePreset());
+      const preset = clone(wantedPreset ? presetById(wantedPreset) : activePreset());
       if (!preset) throw new DirectError('PRESET_NOT_CONFIGURED', '找不到所选 API 预设');
       parameters.size = preset.ratioMap?.[parameters.ratio] || preset.defaultSize;
       /* 按顺序把点到的组里的图排出来，记下每组实际带了几张（调用方要在提示词里说哪几张是谁）。 */
@@ -1787,6 +1794,22 @@ export function createDirectApiClient({
         useReferences: set.useReferences !== false,
       })),
       character: resolveReferenceSet()?.id || '',
+    };
+  }
+
+  /* 给别的扩展看的 API 预设清单（2.19.0）：id、名字、模型、默认尺寸和画质；active 是画笺现在选的那个，
+     provider 是现在的引擎。不给地址和密钥。 */
+  function externalPresets() {
+    return {
+      presets: namespace.presets.map(preset => ({
+        id: preset.id,
+        name: preset.name,
+        model: preset.selectedModel || '',
+        size: preset.defaultSize || '',
+        quality: preset.sendQuality ? (preset.defaultQuality || '') : '',
+      })),
+      active: activePreset()?.id || '',
+      provider: namespace.settings.generationProvider || 'openai',
     };
   }
 
@@ -2554,6 +2577,7 @@ export function createDirectApiClient({
   return {
     generateExternal,
     externalReferenceSets,
+    externalPresets,
     mode: () => namespace.settings.executionMode || 'direct',
     health: async () => ({
       mode: 'direct',

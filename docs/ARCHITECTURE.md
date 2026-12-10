@@ -156,7 +156,7 @@ NovelAI 当前固定走直连模式；官方 `POST /ai/generate-image` 返回的
 
 ## 给别的扩展出图（2.18.0）
 
-`src/ui/external/external-api.js` 的 `installExternalApi` 在 `index.js` 里把 `globalThis.stImageAtelier` 挂上（`apiVersion`、`version`、`referenceSets()`、`generate()`），只把认识的字段往下传，出错时包成带一句人话的 `Error`。真正干活的是 `direct-client.js` 的 `generateExternal` 和 `externalReferenceSets`：和卡片出图共用预设、密钥、比例对应的尺寸、`generateImages`、线路记忆（`dropRejectedParameters`）和让酒馆代为下载，但不走 `generation-controller.js`，不上传、不写画廊、不写生成记录、不碰聊天，图片字节直接交回调用方。参考图只认调用方点名的组（组 id 或 `'character'`），不看卡片上的指定。Server Plugin 这条没接，GPT 在增强模式下直接报错。
+`src/ui/external/external-api.js` 的 `installExternalApi` 在 `index.js` 里把 `globalThis.stImageAtelier` 挂上（`apiVersion`、`version`、`referenceSets()`、`generate()`），只把认识的字段往下传，出错时包成带一句人话的 `Error`。真正干活的是 `direct-client.js` 的 `generateExternal` 和 `externalReferenceSets`：和卡片出图共用预设、密钥、比例对应的尺寸、`generateImages`、线路记忆（`dropRejectedParameters`）和让酒馆代为下载，但不走 `generation-controller.js`，不上传、不写画廊、不写生成记录、不碰聊天，图片字节直接交回调用方。参考图只认调用方点名的组（组 id 或 `'character'`），不看卡片上的指定。2.19.0 起 `generate({ preset })` 可以点名 API 预设：`generateExternal` 用 `presetById` 取那个预设的副本（不改 `activePresetId`），一律走 GPT 分支，预设不在了抛 `PRESET_NOT_CONFIGURED`；`externalPresets` 给出预设清单（不含地址和密钥）。Server Plugin 这条没接，GPT 在增强模式下直接报错。
 
 卡片挂载（`message-renderer.js` 的 `mount`）遇到正在改写的楼会跳过；判断只认酒馆自己的改写框（`textarea.edit_textarea` / `#curEditTextarea`），别的扩展放在正文里的输入框不算。
 

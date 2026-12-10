@@ -3851,3 +3851,97 @@ test('2.18.0 给别的扩展出图：引擎是 NovelAI 时走 NAI，用当前画
   assert.equal(result.size, '1216x832');
   assert.deepEqual(result.references, []);
 });
+
+/* ---------- 2.19.0：给别的扩展出图时点名用哪个 API 预设 ----------
+   手机面板想用一个又小又快的预设，卡片出图继续用原来那个。 */
+test('2.19.0 给别的扩展出图：点名 API 预设就用它的密钥、模型、尺寸和画质，当前预设不动；参考图照带', async t => {
+  const auths = [];
+  const { client, release, requests, edits } = await gatedClient(t, [], {
+    generationReply: (body, headers) => { auths.push(headers.Authorization); return null; },
+    editsReply: (body, headers) => { auths.push(headers.Authorization); return null; },
+  });
+  release();
+  const phone = await client.createPreset({ name: '手机' });
+  await client.updatePreset(phone.id, {
+    baseUrl: 'https://upstream.test',
+    apiKey: 'sk-phone',
+    selectedModel: 'gpt-image-1-mini',
+    defaultSize: '768x768',
+    defaultQuality: 'low',
+    ratioMap: { portrait: '768x1024' },
+  });
+  /* 新建预设会当场切过去，切回原来那个：卡片出图用的还是它。 */
+  await client.selectPreset('default');
+
+  assert.deepEqual(client.externalPresets(), {
+    presets: [
+      { id: 'default', name: client.externalPresets().presets[0].name, model: 'gpt-image-1', size: '1024x1024', quality: 'auto' },
+      { id: phone.id, name: '手机', model: 'gpt-image-1-mini', size: '768x768', quality: 'low' },
+    ],
+    active: 'default',
+    provider: 'openai',
+  }, '清单里没有地址和密钥');
+  assert.doesNotMatch(JSON.stringify(client.externalPresets()), /sk-|upstream\.test/);
+
+  const named = await client.generateExternal({ prompt: '兔子', preset: phone.id });
+  assert.equal(requests[0].model, 'gpt-image-1-mini');
+  assert.equal(requests[0].size, '768x768');
+  assert.equal(requests[0].quality, 'low');
+  assert.equal(auths[0], 'Bearer sk-phone');
+  assert.equal(named.presetName, '手机');
+  assert.equal(named.model, 'gpt-image-1-mini');
+  assert.equal(named.size, '768x768');
+
+  const tall = await client.generateExternal({ prompt: '自拍', preset: phone.id, ratio: 'portrait', quality: 'medium' });
+  assert.equal(requests[1].size, '768x1024', '比例按点名那个预设里的对应尺寸');
+  assert.equal(requests[1].quality, 'medium', '调用方给了画质就用它的');
+  assert.equal(tall.size, '768x1024');
+
+  /* 不点名：照旧用当前预设。 */
+  await client.generateExternal({ prompt: '兔子' });
+  assert.equal(requests[2].model, 'gpt-image-1');
+  assert.equal(requests[2].size, '1024x1024');
+  assert.equal(auths[2], 'Bearer sk-test');
+  assert.equal(client.externalPresets().active, 'default', '点名不会把画笺切到那个预设上');
+
+  /* 带参考图：走点名那个预设的图生图接口。 */
+  const setId = (await client.createReferenceSet({ name: '港哥' })).created.setId;
+  await client.addReference(setId, { bytes: Buffer.from(PNG_BASE64, 'base64'), filename: 'a.png' });
+  const withFace = await client.generateExternal({ prompt: '自拍', preset: phone.id, referenceSets: [setId] });
+  assert.equal(edits.length, 1);
+  assert.equal(edits[0].body.get('model'), 'gpt-image-1-mini');
+  assert.equal(edits[0].body.get('size'), '768x768');
+  assert.equal(edits[0].headers.Authorization, 'Bearer sk-phone');
+  assert.deepEqual(withFace.references, [1]);
+});
+
+test('2.19.0 给别的扩展出图：点名的预设不在了就报错，不悄悄换成当前预设；引擎是 NovelAI 时点名照样走 GPT', async t => {
+  const { client, release, requests } = await gatedClient(t, []);
+  release();
+  await assert.rejects(client.generateExternal({ prompt: '兔子', preset: '删掉了的' }), error => {
+    assert.equal(error.code, 'PRESET_NOT_CONFIGURED');
+    assert.match(error.message, /已经不在画笺里了/);
+    return true;
+  });
+  assert.equal(requests.length, 0, '不发请求');
+
+  const phone = await client.createPreset({ name: '手机' });
+  await client.updatePreset(phone.id, { baseUrl: 'https://upstream.test', apiKey: 'sk-phone', selectedModel: 'gpt-image-1-mini' });
+  await client.selectPreset('default');
+  await client.updateSettings({ generationProvider: 'novelai' });
+  const result = await client.generateExternal({ prompt: '兔子', preset: phone.id });
+  assert.equal(result.provider, 'openai');
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].model, 'gpt-image-1-mini');
+  assert.equal(client.externalPresets().provider, 'novelai', '画笺自己的引擎没变');
+
+  /* GPT 在服务端插件模式下不支持，点名也一样。 */
+  await client.updateSettings({ executionMode: 'server' });
+  await assert.rejects(client.generateExternal({ prompt: '兔子', preset: phone.id }), /只支持「免服务端直连」/);
+
+  /* 删掉这个预设之后再点名：报错。 */
+  await client.updateSettings({ executionMode: 'direct' });
+  await client.deletePreset(phone.id);
+  await assert.rejects(client.generateExternal({ prompt: '兔子', preset: phone.id }), /已经不在画笺里了/);
+  assert.equal(requests.length, 1);
+});
