@@ -26,6 +26,7 @@ import { createGenerationController } from './src/ui/state/generation-controller
 import { openImageViewer } from './src/ui/media/image-viewer.js';
 import { MODULE_NAME, VERSION } from './src/shared/constants.js';
 import { createVersionMemory, planUpdateNotice } from './src/shared/release-notes.js';
+import { installExternalApi } from './src/ui/external/external-api.js';
 
 /* 之前就在用（扩展设置里已经有画笺的数据）。要在 createApiClient 之前看：它一进来就会把这块数据建好。 */
 const existingUser = Boolean(extension_settings?.[MODULE_NAME]);
@@ -49,6 +50,8 @@ const api = createApiClient({
   saveSettingsNow: typeof tavern.saveSettings === 'function' ? tavern.saveSettings : undefined,
   keyStorage: accountStorage,
 });
+/* 给别的扩展出图的入口 globalThis.stImageAtelier：模块一加载就挂上，别的扩展什么时候来找都在。 */
+installExternalApi(globalThis, { api, version: VERSION });
 const store = createStore();
 let errorDialog;
 const { reportProblem, reportError } = createProblemReporter({

@@ -22,6 +22,8 @@ const MARKDOWN_RULE_LINE = /^[ \t]*(?:[-*_][ \t]*){3,}$/gm;
 const MARKDOWN_INLINE_CHARS = new Set(['*', '_', '~', '`', '#', '>', '\\']);
 const VISIBLE_MEDIA_SELECTOR = 'img, video, audio, iframe, canvas, svg, input, button, table';
 const MEDIA_SELECTOR = `.stia-card, ${VISIBLE_MEDIA_SELECTOR}`;
+/* 酒馆改写一楼时放进正文的输入框。 */
+const EDITING_SELECTOR = 'textarea.edit_textarea, #curEditTextarea';
 
 export function findDrawMarkupSpans(text) {
   const pattern = /<draw\b[^>]*>[\s\S]*?<\/draw\s*>/gi;
@@ -459,8 +461,9 @@ export function createMessageRenderer(dependencies) {
     const container = message?.querySelector('.mes_text');
     if (!container) return { mounted: 0, fallback: 0 };
     /* 小铅笔打开着：这一层正被改写，酒馆随后会用 mes 整个重建。此时不动 DOM，
-       等重建完成再由 DOM 监听重新挂载。 */
-    if (container.querySelector('textarea')) return { mounted: 0, fallback: 0 };
+       等重建完成再由 DOM 监听重新挂载。只认酒馆自己的改写框（.edit_textarea）：别的扩展在正文里放的
+       输入框（比如聊天面板的输入栏）不算，不然那一楼的卡片永远挂不上。 */
+    if (container.querySelector(EDITING_SELECTOR)) return { mounted: 0, fallback: 0 };
 
     function finish(result) {
       for (const list of container.querySelectorAll(':scope > .stia-card-list')) {

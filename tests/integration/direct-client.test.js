@@ -3697,3 +3697,157 @@ test('2.17.0 图太大的不找酒馆再下一遍；酒馆代为下载时点取�
   assert.equal(attempt.status, 'cancelled');
   assert.equal(slow.uploads.length, 0);
 });
+
+/* ---------- 2.18.0：给别的扩展出图（generateExternal） ----------
+   别的扩展（手机面板）让画笺替它出一张图：用画笺现在的预设和密钥，可以点名带参考图组；
+   不碰聊天、不存进酒馆、不进画廊、不留生成记录，图片字节原样交回去。 */
+test('2.18.0 给别的扩展出图：用当前预设发请求，字节原样交回；不存酒馆、不进画廊、不留生成记录', async t => {
+  const galleryStore = createMemoryGalleryMetadataStore();
+  const attemptStore = createMemoryAttemptStore();
+  const { client, release, requests, edits, uploads } = await gatedClient(t, [], { galleryStore, attemptStore });
+  release();
+  const result = await client.generateExternal({ prompt: '  一只兔子蹲在窗台上  ', ratio: 'portrait', quality: 'high' });
+  assert.equal(requests.length, 1);
+  assert.equal(edits.length, 0);
+  assert.equal(requests[0].prompt, '一只兔子蹲在窗台上');
+  assert.equal(requests[0].model, 'gpt-image-1');
+  assert.equal(requests[0].size, '1024x1536', '比例按预设里的对应尺寸');
+  assert.equal(requests[0].quality, 'high');
+  assert.equal(requests[0].n, 1);
+  assert.equal(result.images.length, 1);
+  assert.deepEqual(Buffer.from(result.images[0].bytes), Buffer.from(PNG_BASE64, 'base64'));
+  assert.equal(result.images[0].mimeType, 'image/png');
+  assert.equal(result.images[0].extension, 'png');
+  assert.equal(result.provider, 'openai');
+  assert.equal(result.model, 'gpt-image-1');
+  assert.equal(result.size, '1024x1536');
+  assert.deepEqual(result.references, []);
+  assert.equal(uploads.length, 0, '不存进酒馆');
+  assert.equal([...galleryStore.values()].length, 0, '不进画廊');
+  assert.equal([...attemptStore.values()].length, 0, '不留生成记录');
+
+  const plain = await client.generateExternal({ prompt: '默认比例', ratio: '乱写的' });
+  assert.equal(requests[1].size, '1024x1024', '不认识的比例用预设默认尺寸');
+  assert.equal(requests[1].quality, 'auto', '没给画质用预设默认');
+  assert.equal(plain.size, '1024x1024');
+});
+
+test('2.18.0 给别的扩展出图：点名带参考图组，按顺序走图生图接口，最多 4 张；点名的不看「自动带上」开关，character 照开关走', async t => {
+  const { client, release, requests, edits, served } = await gatedClient(t, [], {
+    compatExtra: { currentCharacterKey: () => 'char:a.png', currentCharacterName: () => '港哥' },
+  });
+  release();
+  const png = Buffer.from(PNG_BASE64, 'base64');
+  const setA = (await client.createReferenceSet({ name: '港哥' })).created.setId;
+  const setB = (await client.createReferenceSet({ name: '小林' })).created.setId;
+  let overview;
+  for (const name of ['a1.png', 'a2.png']) overview = await client.addReference(setA, { bytes: png, filename: name });
+  for (const name of ['b1.png', 'b2.png', 'b3.png']) overview = await client.addReference(setB, { bytes: png, filename: name });
+  const pathsOf = setId => overview.sets.find(set => set.id === setId).references.map(item => item.path);
+  /* 在这张卡上新建的组会当场绑给它：最后建的是小林那组，绑回港哥。 */
+  await client.bindReferenceSet(setA);
+
+  assert.deepEqual(client.externalReferenceSets(), {
+    sets: [
+      { id: setA, name: '港哥', count: 2, useReferences: true },
+      { id: setB, name: '小林', count: 3, useReferences: true },
+    ],
+    character: setA,
+  }, '清单里只有组 id、名字、张数、开关，没有路径');
+
+  const both = await client.generateExternal({ prompt: '合照', referenceSets: [setB, setA, '没有这组'] });
+  assert.equal(edits.length, 1, '走图生图接口');
+  assert.equal(requests.length, 0);
+  assert.equal(edits[0].body.get('prompt'), '合照');
+  assert.equal(edits[0].body.getAll('image[]').length, 4, '最多 4 张');
+  assert.deepEqual(served.map(url => url.replace(/^\//, '')), [...pathsOf(setB), pathsOf(setA)[0]], '按点名的顺序排，排满为止');
+  assert.deepEqual(both.references, [3, 1, 0], '每组实际带了几张');
+
+  await client.updateReferenceSet(setA, { useReferences: false });
+  served.length = 0;
+  const named = await client.generateExternal({ prompt: '自拍', referenceSets: [setA] });
+  assert.equal(edits.length, 2, '点名的组不看「自动带上」开关');
+  assert.deepEqual(named.references, [2]);
+  assert.deepEqual(served.map(url => url.replace(/^\//, '')), pathsOf(setA));
+
+  const followed = await client.generateExternal({ prompt: '自拍', referenceSets: ['character'] });
+  assert.equal(edits.length, 2, 'character：这组关着「自动带上」就不带');
+  assert.equal(requests.length, 1, '走普通生图接口');
+  assert.deepEqual(followed.references, [0]);
+
+  await client.updateReferenceSet(setA, { useReferences: true });
+  const again = await client.generateExternal({ prompt: '自拍', referenceSets: ['character', setA] });
+  assert.equal(edits.length, 3);
+  assert.equal(edits[2].body.getAll('image[]').length, 2, '同一张不重复带');
+  assert.deepEqual(again.references, [2, 0]);
+});
+
+test('2.18.0 给别的扩展出图：线路只给链接、浏览器下不了时，照样让酒馆代为下载', async t => {
+  const { client, release, visits, uploads } = await gatedClient(t, [], {
+    generationReply: () => response(200, { data: [{ url: 'https://tos.example/out/a.png?sig=1' }] }),
+    visitReply: () => new Response(Buffer.from(PNG_BASE64, 'base64'), { status: 200, headers: { 'Content-Type': 'image/png' } }),
+  });
+  release();
+  const result = await client.generateExternal({ prompt: '只给链接' });
+  assert.equal(visits.length, 1);
+  assert.deepEqual(Buffer.from(result.images[0].bytes), Buffer.from(PNG_BASE64, 'base64'));
+  assert.equal(uploads.length, 0);
+});
+
+test('2.18.0 给别的扩展出图：提示词空、画笺关着、服务端插件模式、上游报错，都明说，不发多余的请求', async t => {
+  const { client, release, requests } = await gatedClient(t, [], {
+    generationReply: body => (body.prompt === '炸' ? response(500, { error: { message: 'boom' } }) : null),
+  });
+  release();
+  await assert.rejects(client.generateExternal({ prompt: '   ' }), /提示词是空的/);
+  await assert.rejects(client.generateExternal(), /提示词是空的/);
+  await client.updateSettings({ enabled: false });
+  await assert.rejects(client.generateExternal({ prompt: '兔子' }), /总开关关着/);
+  await client.updateSettings({ enabled: true, executionMode: 'server' });
+  await assert.rejects(client.generateExternal({ prompt: '兔子' }), /只支持「免服务端直连」/);
+  assert.equal(requests.length, 0, '这几种都不发请求');
+  await client.updateSettings({ executionMode: 'direct' });
+  await assert.rejects(client.generateExternal({ prompt: '炸' }), error => {
+    assert.equal(error.code, 'UPSTREAM_HTTP_ERROR');
+    assert.match(String(error.details), /boom/);
+    return true;
+  });
+  await client.updatePreset({ selectedModel: '' });
+  await assert.rejects(client.generateExternal({ prompt: '兔子' }), error => error.code === 'MODEL_NOT_SELECTED');
+});
+
+test('2.18.0 给别的扩展出图：引擎是 NovelAI 时走 NAI，用当前画师串，不带参考图', async t => {
+  const originalFetch = globalThis.fetch;
+  const png = Buffer.from(PNG_BASE64, 'base64');
+  const calls = [];
+  globalThis.fetch = async (url, options = {}) => {
+    calls.push(String(url));
+    if (url === 'https://nai.example/ai/generate-image') {
+      return new Response(storedZip('image_0.png', png), { status: 200, headers: { 'Content-Type': 'application/zip' } });
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const storage = new Map();
+  const client = createDirectApiClient({
+    compat: { chat: () => [], save: async () => {}, headers: () => ({ 'Content-Type': 'application/json' }) },
+    extensionSettings: {},
+    saveSettingsDebounced: () => {},
+    galleryStore: createMemoryGalleryMetadataStore(),
+    attemptStore: createMemoryAttemptStore(),
+    keyStorage: {
+      getItem: key => storage.get(key) || null,
+      setItem: (key, value) => storage.set(key, value),
+      removeItem: key => storage.delete(key),
+    },
+  });
+  /* 服务端插件模式也行：NAI 本来就固定走直连。 */
+  await client.updateSettings({ generationProvider: 'novelai', executionMode: 'server' });
+  await client.updateNovelAi({ baseUrl: 'https://nai.example', apiKey: 'nai-secret-token', seed: 42 });
+  const result = await client.generateExternal({ prompt: '1girl, selfie', ratio: 'landscape', referenceSets: ['character'] });
+  assert.deepEqual(calls, ['https://nai.example/ai/generate-image'], '只发了出图请求，没有存酒馆');
+  assert.deepEqual(Buffer.from(result.images[0].bytes), png);
+  assert.equal(result.provider, 'novelai');
+  assert.equal(result.size, '1216x832');
+  assert.deepEqual(result.references, []);
+});

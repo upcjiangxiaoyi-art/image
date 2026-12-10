@@ -241,6 +241,23 @@ test('小铅笔打开、这一层正在改写时不动 DOM', () => {
   assert.equal(container.querySelector('.stia-card, .stia-card-list'), null, '改写中不该塞卡片');
 });
 
+/* 2.18.0：别的扩展在正文里放了自己的输入框（比如手机面板的输入栏），以前会被当成「这一层正在改写」，
+   那一楼的卡片永远挂不上，提示词原文一直露在正文里。只认酒馆自己的改写框。 */
+test('2.18.0 别的扩展放在正文里的输入框不算改写：卡片照常挂上', () => {
+  const { container, renderer } = setup();
+  container.innerHTML = `${MARKDOWN_HTML}<div class="other-panel"><textarea class="other-input"></textarea></div>`;
+  const result = renderer.mount('0', MARKDOWN_TAGS);
+  assert.equal(result.mounted, 1, '卡片挂在提示词原来的位置');
+  assert.ok(container.querySelector('.stia-card'));
+  assert.ok(container.querySelector('.other-panel textarea'), '别人的输入框原样留着');
+});
+
+test('2.18.0 酒馆的改写框（#curEditTextarea）照旧算改写', () => {
+  const { container, renderer } = setup();
+  container.innerHTML = '<textarea id="curEditTextarea">改写中</textarea>';
+  assert.deepEqual(renderer.mount('0', MARKDOWN_TAGS), { mounted: 0, fallback: 0 });
+});
+
 /* 一键删除：卡片摘掉之后不能留下空壳，正文原样 */
 test('removeCard 摘掉卡片并清掉只剩它一个的段落壳', () => {
   const { container, renderer } = setup();

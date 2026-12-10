@@ -1653,6 +1653,143 @@ export function createDirectApiClient({
     ]);
   }
 
+  /* 这条线路这一天里已经明确拒过的参数，一开始就不带。preset 是这次请求用的副本，在它上面直接改；
+     返回这次没带的那几个。generate 和 generateExternal 共用。 */
+  function dropRejectedParameters(preset, line, withReferences, prompt, parameters) {
+    const remembered = [];
+    if (withReferences && preset.referenceFidelity === 'high' && lineMemory.has(line, 'input_fidelity')) {
+      preset.referenceFidelity = '';
+      remembered.push('input_fidelity');
+    }
+    if (preset.responseFormat !== '' && lineMemory.has(line, 'response_format')) {
+      const before = buildRequestBody({ preset, prompt, parameters });
+      preset.responseFormat = '';
+      /* 「额外请求参数 JSON」里自己写了 response_format 的不替人删。 */
+      const after = buildRequestBody({ preset, prompt, parameters });
+      if ('response_format' in before && !('response_format' in after)) remembered.push('response_format');
+    }
+    return remembered;
+  }
+
+  /* ---------- 给别的扩展出图（2.18.0，入口见 src/ui/external/external-api.js） ----------
+     用的是画笺现在这套出图设置：当前引擎、当前 API 预设和它的密钥、线路记忆、参数被拒时的重试，可以带参考图组。
+     但它不挂在聊天里的 <draw> 标签上：不建卡片、不进画廊、不留生成记录，图片字节交给调用方自己存。
+     不替它存进画廊是有意的：画廊的自动清理会删文件，别的扩展把路径写进了自己的正文，删掉就成了死链。
+     referenceSets：要带哪几组参考图，按顺序；每项是组 id，或 'character'（这个角色现在用的那组，
+     照「自动带上」开关走）。点名的组不看「自动带上」开关：是调用方明确要的。同一张不重复，最多
+     MAX_PRESET_REFERENCES 张。NovelAI 没有参考图，给了也不带。
+     返回 { images: [{ bytes, mimeType, extension }], provider, presetName, model, size, references: [每组带了几张] }。 */
+  async function generateExternal({ prompt, ratio, quality, referenceSets = [], signal } = {}) {
+    const text = String(prompt || '').trim();
+    if (!text) throw new DirectError('VALIDATION_FAILED', '提示词是空的', 400, false, '提示词是空的');
+    if (namespace.settings.enabled === false) {
+      throw new DirectError('VALIDATION_FAILED', '画笺关着', 400, false, '画笺的总开关关着，先在画笺里打开');
+    }
+    const provider = namespace.settings.generationProvider || 'openai';
+    if (provider !== 'novelai' && namespace.settings.executionMode === 'server') {
+      throw new DirectError('VALIDATION_FAILED', 'server mode', 400, false, '画笺现在是服务端插件模式，给别的扩展出图只支持「免服务端直连」');
+    }
+    const parameters = {
+      ...(['square', 'portrait', 'landscape'].includes(ratio) ? { ratio } : {}),
+      ...(quality ? { quality: String(quality) } : {}),
+      count: 1,
+    };
+    let sources;
+    let summary;
+    if (provider === 'novelai') {
+      const novelAi = clone(namespace.novelAi);
+      const artistPreset = clone(activeArtistPreset());
+      if (!artistPreset) throw new DirectError('PRESET_NOT_CONFIGURED', '找不到所选画师串预设');
+      parameters.size = novelAi.ratioMap?.[parameters.ratio] || novelAi.defaultSize;
+      const generated = await generateNovelAiImages({
+        config: novelAi,
+        apiKey: getNovelAiKey(),
+        artistPrompt: artistPreset.prompt,
+        artistNegativePrompt: artistPreset.negativePrompt,
+        prompt: text,
+        parameters,
+        settings: namespace.settings,
+        signal,
+      });
+      sources = generated.sources;
+      summary = { provider, presetName: artistPreset.name || 'NovelAI', model: novelAi.model, size: parameters.size, references: [] };
+    } else {
+      const preset = clone(activePreset());
+      if (!preset) throw new DirectError('PRESET_NOT_CONFIGURED', '找不到所选 API 预设');
+      parameters.size = preset.ratioMap?.[parameters.ratio] || preset.defaultSize;
+      /* 按顺序把点到的组里的图排出来，记下每组实际带了几张（调用方要在提示词里说哪几张是谁）。 */
+      const planned = [];
+      const seen = new Set();
+      const counts = [];
+      let fidelity = '';
+      for (const wanted of Array.isArray(referenceSets) ? referenceSets : []) {
+        const set = wanted === 'character' ? resolveReferenceSet() : referenceSetById(String(wanted || ''));
+        const items = set && !(wanted === 'character' && set.useReferences === false) ? set.references || [] : [];
+        let taken = 0;
+        for (const reference of items) {
+          if (planned.length >= MAX_PRESET_REFERENCES) break;
+          if (!reference?.path || seen.has(reference.path)) continue;
+          seen.add(reference.path);
+          planned.push({ path: reference.path, source: 'set' });
+          taken += 1;
+        }
+        if (taken > 0 && set.referenceFidelity === 'high') fidelity = 'high';
+        counts.push(taken);
+      }
+      preset.referenceFidelity = fidelity;
+      const line = lineKey(preset, planned.length > 0);
+      dropRejectedParameters(preset, line, planned.length > 0, text, parameters);
+      const loaded = await Promise.all(planned.map(item => loadReference(item, signal)));
+      sources = await generateImages({
+        preset,
+        apiKey: getApiKey(preset.id),
+        prompt: text,
+        parameters,
+        settings: namespace.settings,
+        signal,
+        references: loaded,
+        onCompatibilityRetry: async retry => {
+          lineMemory.remember(line, retry.adjustedParameters.filter(name => REMEMBERED_PARAMETERS.includes(name)));
+        },
+      });
+      summary = { provider: 'openai', presetName: preset.name, model: preset.selectedModel, size: parameters.size, references: counts };
+    }
+    /* 线路给的是链接就下载回来（浏览器下不了时让酒馆代为下载，和 generate 走同一条路），认一下格式。 */
+    const images = [];
+    try {
+      for (const source of sources || []) {
+        if (signal?.aborted) throw signal.reason || new Error('cancelled');
+        const bytes = await bytesFromSource(source, signal, '');
+        if (bytes.byteLength > namespace.settings.maxImageBytes) {
+          throw new DirectError('IMAGE_DOWNLOAD_FAILED', `图片超过 ${Math.round(namespace.settings.maxImageBytes / 1024 / 1024)} MB`);
+        }
+        const type = detectImageType(bytes);
+        if (!type) throw new DirectError('UPSTREAM_RESPONSE_INVALID', '仅支持 PNG、JPEG、WebP');
+        images.push({ bytes, mimeType: type.mimeType, extension: type.extension });
+      }
+    } finally {
+      for (const source of sources || []) {
+        source.value = null;
+        source.bytes = null;
+      }
+    }
+    if (!images.length) throw new DirectError('UPSTREAM_RESPONSE_INVALID', '线路没有返回图片');
+    return { images, ...summary };
+  }
+
+  /* 给别的扩展看的参考图组清单：组 id、名字、几张、「自动带上」开没开；character 是这个角色现在用的那组（没有就是 ''）。 */
+  function externalReferenceSets() {
+    return {
+      sets: namespace.referenceSets.map(set => ({
+        id: set.id,
+        name: set.name,
+        count: (set.references || []).length,
+        useReferences: set.useReferences !== false,
+      })),
+      character: resolveReferenceSet()?.id || '',
+    };
+  }
+
   async function generate(input) {
     await ensureReady();
     /* 只给眼前这一版的卡片出图。排着队的旧标签（这一层已经重新生成、正在生成新的滑动版本、
@@ -1689,20 +1826,9 @@ export function createDirectApiClient({
     const references = provider === 'novelai' ? [] : planReferences(input, referenceSet);
     /* 这条线路这一天里已经明确拒过的参数，一开始就不带（preset 是这次请求用的副本，不动存着的预设）。 */
     const line = preset ? lineKey(preset, references.length > 0) : '';
-    const remembered = [];
-    if (preset) {
-      if (references.length > 0 && preset.referenceFidelity === 'high' && lineMemory.has(line, 'input_fidelity')) {
-        preset.referenceFidelity = '';
-        remembered.push('input_fidelity');
-      }
-      if (preset.responseFormat !== '' && lineMemory.has(line, 'response_format')) {
-        const before = buildRequestBody({ preset, prompt: input.prompt, parameters: input.parameters });
-        preset.responseFormat = '';
-        /* 「额外请求参数 JSON」里自己写了 response_format 的不替人删。 */
-        const after = buildRequestBody({ preset, prompt: input.prompt, parameters: input.parameters });
-        if ('response_format' in before && !('response_format' in after)) remembered.push('response_format');
-      }
-    }
+    const remembered = preset
+      ? dropRejectedParameters(preset, line, references.length > 0, input.prompt, input.parameters)
+      : [];
 
     const attempt = {
       attemptId: input.attemptId,
@@ -2426,6 +2552,8 @@ export function createDirectApiClient({
   }
 
   return {
+    generateExternal,
+    externalReferenceSets,
     mode: () => namespace.settings.executionMode || 'direct',
     health: async () => ({
       mode: 'direct',

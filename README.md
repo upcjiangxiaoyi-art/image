@@ -149,6 +149,31 @@ GPT / OpenAI-compatible 这边可以带参考图，走 OpenAI 的 `/v1/images/ed
 
 参考图存在酒馆自己的 `st-image-atelier-refs` 目录，组里只记路径；生成记录和画廊记录上也只记路径。1.10.0 之前记在预设上的参考图会自动迁成组（同样几张只留一组，当前预设那组是默认组），文件不动。只有免服务端直连的 GPT 有，NovelAI 和增强模式暂不支持。
 
+## 给别的扩展出图（2.18.0）
+
+别的扩展可以让画笺替它出一张图，用的就是画笺现在这套设置：当前引擎、当前 API 预设和密钥，还能点名带哪几组参考图。「互动手机」0.4.0 起用它在手机聊天里出图、垫角色的脸。普通使用不用管这一节，装着画笺就行。
+
+```js
+const atelier = globalThis.stImageAtelier;
+if (atelier?.apiVersion >= 1) {
+  const { sets, character } = atelier.referenceSets();   // sets: [{ id, name, count, useReferences }]，character: 这个角色现在用的那组的 id
+  const { images, references } = await atelier.generate({
+    prompt: '海边的自拍',
+    ratio: 'portrait',              // 可省：square / portrait / landscape
+    quality: 'high',                // 可省
+    referenceSets: ['character'],   // 可省：组 id，或 'character'
+    signal,                         // 可省：AbortSignal
+  });
+  // images[0] = { bytes: Uint8Array, mimeType, extension }；references = 每组实际带了几张
+}
+```
+
+- 参考图按 `referenceSets` 的顺序带，同一张不重复，总共最多 4 张。点名的组不看「每张图自动带上参考图」开关，`'character'` 照开关走。NovelAI 没有参考图，给了也不带。
+- 它不碰聊天：不建卡片、不存进酒馆、不进画廊、不留生成记录。图片字节原样交回去，存在哪、怎么显示由调用方自己管。不替它存进画廊是有意的：画廊的自动清理会删文件，调用方把路径写进了自己的正文，删掉就成了死链。
+- 只有免服务端直连的 GPT 和 NovelAI 能用；画笺总开关关着、GPT 用着增强模式时直接报错，不发请求。
+- 出错时抛 `Error`：`message` 是能直接给人看的一句话，`code` 是画笺的错误码，`details` 是上游回的原话。
+- `apiVersion` 只在不兼容的改动时加一，加字段不算。
+
 ## 临时重绘与智能重试
 
 「允许临时修改提示词后重绘」和「生成失败后智能重试」均默认关闭，可在插件设置中独立开启。前者不会保存未提交的草稿，也不会改写 `<draw>`；后者每次生成最多增加一次请求（带参考图时另有一条不看这个开关的：线路点名不认 `response_format` 就去掉重发一次，见下面「参考图」），仅处理错误信息明确点名的 `response_format`、`size`、`quality`、`n` 或 `input_fidelity`（参考图组的高保真）参数；中转把上游的 400 包成 5xx、正文里写着 `status_code=400` 的也算。线路点名拒过的 `response_format` 和 `input_fidelity` 会在这台设备上记一天（存在浏览器的 localStorage 里，刷新页面、Safari 切到后台被重载都不丢）：这条线路上后面的图一开始就不带，不用每张都先被拒一遍；满一天自动再带着试一次，改了这个预设的「图片返回格式」、重新拨一次参考图组的高保真开关也会马上再试。重试时画着的卡片上写「这条线路不认 xx 参数，已去掉，正在重试（1/1）」，不是报错。内容审核、API Key/权限、余额/配额、429、网络/CORS、超时、连接中断、取消、5xx 与未知错误都只显示真实原因并保留手动重试，不会自动再次请求。
