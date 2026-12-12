@@ -3780,6 +3780,18 @@ test('2.18.0 给别的扩展出图：点名带参考图组，按顺序走图生�
   assert.equal(edits.length, 3);
   assert.equal(edits[2].body.getAll('image[]').length, 2, '同一张不重复带');
   assert.deepEqual(again.references, [2, 0]);
+
+  // 两人各三张时，2 + 2 必须真正送到图生图接口，不能只改提示词。
+  overview = await client.addReference(setA, { bytes: png, filename: 'a3.png' });
+  served.length = 0;
+  const balanced = await client.generateExternal({ prompt: '合照', referenceSets: [setB, 'character'], referenceLimits: [2, 2] });
+  assert.deepEqual(balanced.references, [2, 2]);
+  assert.equal(edits.at(-1).body.getAll('image[]').length, 4);
+  assert.deepEqual(served.map(url => url.replace(/^\//, '')), [...pathsOf(setB).slice(0, 2), ...pathsOf(setA).slice(0, 2)]);
+  const skipped = await client.generateExternal({ prompt: '单人', referenceSets: ['gone', setB, setA], referenceLimits: [1, 0, 1] });
+  assert.deepEqual(skipped.references, [0, 0, 1]);
+  const legacy = await client.generateExternal({ prompt: '原调用', referenceSets: [setB, setA] });
+  assert.deepEqual(legacy.references, [3, 1]);
 });
 
 test('2.18.0 给别的扩展出图：线路只给链接、浏览器下不了时，照样让酒馆代为下载', async t => {

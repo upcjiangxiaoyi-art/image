@@ -13,6 +13,7 @@
          ratio: 'portrait',              // 可省：square / portrait / landscape，按预设里的比例对应尺寸
          quality: 'high',                // 可省：不给就用预设默认画质
          referenceSets: ['character'],   // 可省：组 id，或 'character'（这个角色现在用的那组）
+         referenceLimits: [2],         // 可省（2.20.0）：按组限制张数，先检查 supportsReferenceLimits
          preset: presetId,               // 可省（2.19.0）：点名用哪个 API 预设，见下
          signal,                         // 可省：AbortSignal
        });
@@ -44,6 +45,7 @@ export function createExternalApi({ api, version }) {
   return Object.freeze({
     apiVersion: EXTERNAL_API_VERSION,
     version: String(version || ''),
+    supportsReferenceLimits: true,
     /* { sets: [{ id, name, count, useReferences }], character: 这个角色现在用的那组的 id 或 '' } */
     referenceSets() {
       return api.externalReferenceSets();
@@ -60,6 +62,7 @@ export function createExternalApi({ api, version }) {
           ratio: input.ratio,
           quality: input.quality,
           referenceSets: input.referenceSets,
+          ...(Array.isArray(input.referenceLimits) ? { referenceLimits: input.referenceLimits } : {}),
           preset: input.preset,
           signal: input.signal,
         });

@@ -62,3 +62,11 @@ test('2.19.0 presets 交回 API 预设清单', () => {
   const external = createExternalApi({ api: { externalPresets: () => overview }, version: '2.19.0' });
   assert.deepEqual(external.presets(), overview);
 });
+
+test('2.20.0 外部调用可以明确按组限张，保留零，不透传无关字段', async () => {
+  const api = createExternalApi({ api: { generateExternal: async input => input } });
+  assert.equal(api.supportsReferenceLimits, true);
+  const input = await api.generate({ referenceSets: ['a', 'b', 'c'], referenceLimits: [2, 0, 2], secret: true });
+  assert.deepEqual(input.referenceLimits, [2, 0, 2]);
+  assert.equal('secret' in input, false);
+});

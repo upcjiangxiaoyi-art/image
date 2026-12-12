@@ -1682,7 +1682,7 @@ export function createDirectApiClient({
      不管画笺现在选的是哪个预设、哪个引擎：调用方可以单独配一个又小又快的预设，不动卡片出图用的那个。
      点名的预设不在了就报错，不悄悄换成当前预设（那个可能贵得多）。不给就照旧用当前引擎和当前预设。
      返回 { images: [{ bytes, mimeType, extension }], provider, presetName, model, size, references: [每组带了几张] }。 */
-  async function generateExternal({ prompt, ratio, quality, referenceSets = [], preset: presetId, signal } = {}) {
+  async function generateExternal({ prompt, ratio, quality, referenceSets = [], referenceLimits, preset: presetId, signal } = {}) {
     const text = String(prompt || '').trim();
     if (!text) throw new DirectError('VALIDATION_FAILED', '提示词是空的', 400, false, '提示词是空的');
     if (namespace.settings.enabled === false) {
@@ -1729,12 +1729,15 @@ export function createDirectApiClient({
       const seen = new Set();
       const counts = [];
       let fidelity = '';
+      // 只限制外部调用指定的组。按输入位置对齐，缺组、空组也占一个位置。
       for (const wanted of Array.isArray(referenceSets) ? referenceSets : []) {
+        const requested = Array.isArray(referenceLimits) ? referenceLimits[counts.length] : undefined;
+        const limit = Number.isInteger(requested) && requested >= 0 ? requested : MAX_PRESET_REFERENCES;
         const set = wanted === 'character' ? resolveReferenceSet() : referenceSetById(String(wanted || ''));
         const items = set && !(wanted === 'character' && set.useReferences === false) ? set.references || [] : [];
         let taken = 0;
         for (const reference of items) {
-          if (planned.length >= MAX_PRESET_REFERENCES) break;
+          if (taken >= limit || planned.length >= MAX_PRESET_REFERENCES) break;
           if (!reference?.path || seen.has(reference.path)) continue;
           seen.add(reference.path);
           planned.push({ path: reference.path, source: 'set' });
