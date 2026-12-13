@@ -3957,3 +3957,37 @@ test('2.19.0 给别的扩展出图：点名的预设不在了就报错，不悄�
   await assert.rejects(client.generateExternal({ prompt: '兔子', preset: phone.id }), /已经不在画笺里了/);
   assert.equal(requests.length, 1);
 });
+
+test('配方复用只改这一次，清空参考图后不自动补回，收藏夹和角色进画廊', async t => {
+  const tagId = crypto.randomUUID();
+  const messageUuid = crypto.randomUUID();
+  const message = { is_user: false, mes: '<draw>base64</draw>', extra: { stImageAtelier: leanMetadata(tagId, messageUuid) } };
+  const { client, release, requests, edits } = await gatedClient(t, [{ is_user: true, mes: 'hi' }, message], {
+    compatExtra: { currentCharacterKey: () => 'char:fox', currentCharacterName: () => '小狐狸' },
+  });
+  release();
+  const setId = (await client.createReferenceSet({ name: '主角' })).created.setId;
+  await client.addReference(setId, { bytes: Buffer.from(PNG_BASE64, 'base64'), filename: 'a.png' });
+  const before = await client.getPresets();
+  const input = {
+    ...generationInput(tagId, messageUuid), presetId: before.activePresetId,
+    exactReferences: true, references: [], provider: 'openai',
+    recipe: { provider: 'openai', model: 'gpt-image-1.5', size: '1024x1536', quality: 'high' },
+    parameters: { count: 1, quality: 'high' },
+  };
+  await client.generate(input);
+  assert.equal(edits.length, 0);
+  assert.equal(requests[0].model, 'gpt-image-1.5');
+  assert.equal(requests[0].size, '1024x1536');
+  assert.equal(requests[0].quality, 'high');
+  assert.deepEqual(await client.getPresets(), before);
+  const [state] = await client.resolveTags([tagId], { messageIdHint: 0 });
+  assert.equal(state.results[0].characterKey, 'char:fox');
+  const id = state.results[0].resultId;
+  await client.setFavorite(id, true, '定锚图');
+  assert.equal((await client.galleryMetadata()).items[0].folder, '定锚图');
+  await client.setFavorite(id, false);
+  assert.equal((await client.galleryMetadata()).items[0].folder, '');
+  await assert.rejects(client.generate({ ...input, attemptId: crypto.randomUUID(), presetId: 'missing' }));
+  assert.equal(requests.length, 1);
+});

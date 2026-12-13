@@ -92,6 +92,18 @@ export function createPromptOverrideDialog() {
   root.append(panel);
   document.body.append(root);
 
+  const drafts = new Map();
+  let activeKey = '';
+  const restore = action('恢复上次草稿');
+  restore.hidden = true;
+  restore.onclick = () => {
+    const saved = drafts.get(activeKey);
+    if (!saved) return;
+    prompt.value = saved.prompt;
+    negative.value = saved.negative;
+    restore.hidden = true;
+  };
+  buttons.append(restore);
   let resolvePending = null;
   let currentProvider = 'openai';
   let initial = { prompt: '', negative: '' };
@@ -160,6 +172,11 @@ export function createPromptOverrideDialog() {
 
   function finish(value) {
     if (!resolvePending) return;
+    if (activeKey && !value && edited()) {
+      drafts.delete(activeKey);
+      drafts.set(activeKey, { prompt: prompt.value, negative: negative.value });
+      if (drafts.size > 12) drafts.delete(drafts.keys().next().value);
+    } else if (value) drafts.delete(activeKey);
     const resolve = resolvePending;
     resolvePending = null;
     hide();
@@ -197,8 +214,10 @@ export function createPromptOverrideDialog() {
     }
   });
 
-  function open({ prompt: initialPrompt, negativePrompt = '', provider = 'openai' }) {
+  function open({ draftKey, prompt: initialPrompt, negativePrompt = '', provider = 'openai' }) {
     if (resolvePending) finish(null);
+    activeKey = draftKey;
+    restore.hidden = !drafts.has(activeKey);
     currentProvider = provider === 'novelai' ? 'novelai' : 'openai';
     prompt.maxLength = promptLimitFor(currentProvider);
     prompt.value = String(initialPrompt || '');

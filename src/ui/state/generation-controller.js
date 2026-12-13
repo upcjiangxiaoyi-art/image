@@ -29,6 +29,8 @@ export function createGenerationController({
   compat,
   onProblem = () => {},
   onSucceeded = () => {},
+  confirmManual = () => true,
+  onTask = () => {},
   onError = () => {},
   uuid = defaultUuid,
   pollIntervalMs = 900,
@@ -89,6 +91,12 @@ export function createGenerationController({
      发请求（防双击）；只剩后台那张在画时，卡片上的「重新生成」「重试」照常能用。 */
   async function generate(tag, mode, overrides = {}, { alongside = false, statusMessage = '' } = {}) {
     if (!alongside && running.get(tag.tagId)?.has(newest.get(tag.tagId))) return undefined;
+    if (mode === 'manual' && !statusMessage && !overrides.confirmed && !confirmManual(tag, overrides)) return;
+    if (overrides.confirmed) {
+      overrides = { ...overrides };
+      delete overrides.confirmed;
+    }
+    if (overrides.recipe && (api.mode?.() !== 'direct' || overrides.recipe.provider !== store.state.settings.generationProvider)) return;
     const attemptId = mode === 'auto' ? `auto:${tag.tagId}` : uuid();
     if (running.get(tag.tagId)?.has(attemptId)) return undefined;
     if (!running.has(tag.tagId)) running.set(tag.tagId, new Set());
@@ -129,6 +137,7 @@ export function createGenerationController({
         placement === 'active' && !background ? retry : undefined,
       );
     };
+    onTask(tag, optimisticAttempt);
     store.setTag(tag.tagId, { ...current, attempts: [optimisticAttempt, ...(current.attempts || [])] });
     try {
       const attempt = await api.generate({
@@ -137,7 +146,9 @@ export function createGenerationController({
         requestMode: mode,
         provider,
         presetId: preset?.id || 'default',
-        artistPresetId: store.state.artistPreset?.id || 'default',
+        artistPresetId: overrides.artistPresetId || store.state.artistPreset?.id || 'default',
+        ...(overrides.recipe ? { recipe: overrides.recipe } : {}),
+        ...(overrides.exactReferences ? { exactReferences: true } : {}),
         prompt,
         ...(Object.hasOwn(overrides, 'negativePromptOverride')
           ? { negativePromptOverride: overrides.negativePromptOverride } : {}),
@@ -152,8 +163,10 @@ export function createGenerationController({
           ratio: tag.ratio,
           quality: tag.quality,
           count: tag.count,
+          ...(overrides.recipe ? { count: 1, quality: overrides.recipe.quality || undefined, ratio: undefined } : {}),
         },
         onProgress: progressAttempt => {
+          onTask(tag, progressAttempt);
           const latest = store.state.tagStates.get(tag.tagId) || current;
           store.setTag(tag.tagId, { ...latest, attempts: upsertAttempt(latest.attempts, progressAttempt) });
         },
@@ -161,6 +174,7 @@ export function createGenerationController({
       let completed = attempt;
       if (TERMINAL_STATUSES.has(attempt.status)) await refreshTag(tag.tagId);
       else completed = await waitForAttempt(attempt.attemptId, tag.tagId);
+      onTask(tag, completed);
       if (completed.status === 'succeeded') onSucceeded(completed);
       if (!replay) report({ attempt: completed, quality });
       return completed;
@@ -173,6 +187,7 @@ export function createGenerationController({
       optimisticAttempt.status = 'failed';
       optimisticAttempt.errorCode = error.code;
       optimisticAttempt.errorMessage = error.message;
+      onTask(tag, optimisticAttempt);
       const latest = store.state.tagStates.get(tag.tagId) || current;
       const persisted = (latest.attempts || []).find(item => item.attemptId === attemptId);
       if (!persisted) {
@@ -192,7 +207,7 @@ export function createGenerationController({
         const placement = placementOf(tag.tagId, chatId);
         const background = newest.get(tag.tagId) !== attemptId;
         const visible = placement === 'active' && !background;
-        const backup = visible ? await backupPresetFor(preset?.id, provider) : null;
+        const backup = visible && !overrides.recipe ? await backupPresetFor(preset?.id, provider) : null;
         const advice = fallbackAdvice({ attempt: failed, error });
         const onBackup = extra => generate(tag, 'manual', { ...overrides, preset: backup }, { alongside: true, ...extra });
         /* 开了「自动换备用线路」、又明显是这条线路挂了：不弹报错，直接用备用线路照原请求重画，

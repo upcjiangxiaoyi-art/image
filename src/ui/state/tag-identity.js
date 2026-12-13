@@ -156,10 +156,14 @@ function ordinalOf(metadata, tagId) {
    当前显示那一版自己的存档是过期拷贝，不算；正在生成新滑动版本时，这一层的 extra 还是上一版留下的，
    以上一版的存档为准。都找不到返回 null：消息被重新生成、删除、改动过，或者已经切到了别的聊天。
    返回里带 ordinal 和 prompt（从对应那一版的正文里解析；旧格式退回楼里存的那份）。 */
-export function locateTag(chat, tagId, { isStreaming = () => false } = {}) {
+export function locateTag(chat, tagId, { isStreaming = () => false, messageIdHint } = {}) {
   const messages = Array.isArray(chat) ? chat : [];
   let active = null;
-  for (const [messageId, message] of messages.entries()) {
+  // 识别卡片时已经知道楼号。先验 ID，楼层移动、编辑或删除时仍走完整查找。
+  const hinted = messages[messageIdHint];
+  const entries = hinted && metadataTagIds(hinted.extra?.stImageAtelier).includes(tagId)
+    ? [[Number(messageIdHint), hinted]] : messages.entries();
+  for (const [messageId, message] of entries) {
     const metadata = message?.extra?.stImageAtelier;
     if (!metadataTagIds(metadata).includes(tagId)) continue;
     const legacyTag = legacyTagOf(metadata, tagId);

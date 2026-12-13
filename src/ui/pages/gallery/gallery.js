@@ -6,6 +6,24 @@ import { icon, setIconLabel } from '../../icons.js';
 
 const PAGE_SIZE = 30;
 
+// 保留输入顺序和每项失败信息，不一次发起整座画廊的请求。
+export async function runBatch(items, action) {
+  const results = [];
+  let cursor = 0;
+  async function worker() {
+    while (cursor < items.length) {
+      const index = cursor++;
+      try {
+        results[index] = { status: 'fulfilled', value: await action(items[index]) };
+      } catch (reason) {
+        results[index] = { status: 'rejected', reason };
+      }
+    }
+  }
+  await Promise.all([worker(), worker()]);
+  return results;
+}
+
 function formatDate(value) {
   try {
     return new Intl.DateTimeFormat('zh-CN', {
@@ -69,7 +87,7 @@ export function galleryBadges(result) {
 }
 
 /* onNavigate：从画廊跳去聊天里的某一楼时调用（设置面板用它把自己关掉）。 */
-export function createGalleryPage(api, { onError = () => {}, onNavigate = () => {} } = {}) {
+export function createGalleryPage(api, { onError = () => {}, onNavigate = () => {}, studio } = {}) {
   const root = document.createElement('section');
   root.className = 'stia-gallery-page';
   /* 图片上面的一行：左边是张数，右边是「清除筛选」。没在搜索、筛选时右边什么都没有。
@@ -130,7 +148,9 @@ export function createGalleryPage(api, { onError = () => {}, onNavigate = () => 
     ['7d', '最近 7 天'],
     ['30d', '最近 30 天'],
   ]);
-  for (const control of [favoriteFilter, providerFilter, modelFilter, sourceFilter, dateFilter]) {
+  const role = select([['', '全部角色']]);
+  const folder = select([['', '全部收藏夹']]);
+  for (const control of [favoriteFilter, providerFilter, modelFilter, sourceFilter, dateFilter, role, folder]) {
     control.setAttribute('aria-label', control.options[0].textContent);
     filters.append(control);
   }
@@ -139,14 +159,17 @@ export function createGalleryPage(api, { onError = () => {}, onNavigate = () => 
   const batchBar = document.createElement('div');
   batchBar.className = 'stia-gallery-batch';
   batchBar.hidden = true;
-  const selectVisible = button('选择当前结果');
+  const selectVisible = button('选已加载');
+  const selectAll = button('选全部结果');
+  const move = button('放入收藏夹');
+  move.hidden = !api.setFolder || api.mode?.() === 'server';
   const clearSelection = button('取消全选');
   const favoriteSelected = button('批量收藏', '', 'star');
   const unfavoriteSelected = button('取消收藏');
   const downloadSelected = button('批量下载', '', 'download');
   const deleteSelected = button('批量删除', 'stia-button--danger-soft', 'trash');
   const exitBatch = button('退出批量', 'stia-button--ghost stia-gallery-batch__exit');
-  batchBar.append(selectVisible, clearSelection, favoriteSelected, unfavoriteSelected,
+  batchBar.append(selectVisible, selectAll, clearSelection, move, favoriteSelected, unfavoriteSelected,
     downloadSelected, deleteSelected, exitBatch);
 
   const status = document.createElement('p');
@@ -186,7 +209,7 @@ export function createGalleryPage(api, { onError = () => {}, onNavigate = () => 
 
   /* 下拉里选了几项（不算搜索框和「只看这个聊天」）。 */
   function activeFilterCount() {
-    return [favoriteFilter.value !== 'all', providerFilter.value !== 'all', modelFilter.value, sourceFilter.value, dateFilter.value]
+    return [role.value, folder.value, favoriteFilter.value !== 'all', providerFilter.value !== 'all', modelFilter.value, sourceFilter.value, dateFilter.value]
       .filter(Boolean).length;
   }
 
@@ -217,6 +240,14 @@ export function createGalleryPage(api, { onError = () => {}, onNavigate = () => 
   }
 
   function syncFilterOptions() {
+    const roles = new Map();
+    const folders = new Set();
+    for (const item of allItems) {
+      roles.set(item.characterKey || '-', item.characterName || item.characterKey || '未记录角色');
+      if (item.folder && item.favorite) folders.add(item.folder);
+    }
+    replaceOptions(role, [['', '全部角色'], ...roles]);
+    replaceOptions(folder, [['', '全部收藏夹'], ...[...folders].sort().map(name => [name, name])]);
     const options = galleryFilterOptions(allItems);
     replaceOptions(modelFilter, [['', '全部模型'], ...options.models.map(value => [value, value])]);
     replaceOptions(sourceFilter, [['', '全部 API 预设 / 画师串'], ...options.sources.map(item => [item.value, item.label])]);
@@ -236,6 +267,7 @@ export function createGalleryPage(api, { onError = () => {}, onNavigate = () => 
     await api.deleteResult(result.resultId);
     allItems = allItems.filter(item => item.resultId !== result.resultId);
     selectedIds.delete(result.resultId);
+    syncFilterOptions();
     applyFilters({ preserveSelection: true });
     return true;
   }
@@ -308,19 +340,31 @@ export function createGalleryPage(api, { onError = () => {}, onNavigate = () => 
     openImageViewer(viewerOptions(result));
   }
 
-  async function toggleFavorite(result) {
+  async function toggleFavorite(result, favorite) {
+    const previousFolder = result.folder;
+    const wasFiltered = Boolean(folder.value);
     const next = !result.favorite;
     const updated = normalizeGalleryItem(await api.setFavorite(result.resultId, next));
     const index = allItems.findIndex(item => item.resultId === result.resultId);
     if (index >= 0) allItems[index] = updated;
-    applyFilters({ preserveSelection: true });
+    Object.assign(result, updated);
+    studio?.updateImage(updated);
+    if (previousFolder) syncFilterOptions();
+    if (favoriteFilter.value !== 'all' || wasFiltered) applyFilters({ preserveSelection: true });
+    else {
+      favorite.classList.toggle('is-on', next);
+      favorite.setAttribute('aria-pressed', String(next));
+      favorite.setAttribute('aria-label', next ? '取消收藏' : '收藏');
+      favorite.replaceChildren(icon('star', { filled: next }));
+    }
     announce(next ? '已收藏' : '已取消收藏');
   }
 
-  function toggleSelection(resultId) {
+  function toggleSelection(resultId, card) {
     if (selectedIds.has(resultId)) selectedIds.delete(resultId);
     else selectedIds.add(resultId);
-    render();
+    syncCard(card);
+    syncBatchState();
   }
 
   /* 格子里放缩略图（有就用，没有退回原图）；点开看图器、下载都是原图。 */
@@ -367,7 +411,9 @@ export function createGalleryPage(api, { onError = () => {}, onNavigate = () => 
     favorite.setAttribute('aria-pressed', String(result.favorite));
     favorite.addEventListener('click', event => {
       event.stopPropagation();
-      void toggleFavorite(result).catch(error => announce(error.message, true, error));
+      favorite.disabled = true;
+      void toggleFavorite(result, favorite).catch(error => announce(error.message, true, error))
+        .finally(() => { favorite.disabled = false; });
     });
     cardTools.append(favorite);
     if (batchMode) {
@@ -378,7 +424,7 @@ export function createGalleryPage(api, { onError = () => {}, onNavigate = () => 
       checkbox.addEventListener('change', () => {
         if (checkbox.checked) selectedIds.add(result.resultId);
         else selectedIds.delete(result.resultId);
-        card.classList.toggle('is-selected', checkbox.checked);
+        syncCard(card);
         syncBatchState();
       });
       cardTools.prepend(checkbox);
@@ -395,7 +441,7 @@ export function createGalleryPage(api, { onError = () => {}, onNavigate = () => 
     image.decoding = 'async';
     makeImageSaveable(image, () => {
       if (batchMode) {
-        toggleSelection(result.resultId);
+        toggleSelection(result.resultId, card);
         return;
       }
       detail(result);
@@ -430,13 +476,26 @@ export function createGalleryPage(api, { onError = () => {}, onNavigate = () => 
     caption.append(badges, model, prompt, time);
     caption.addEventListener('click', () => {
       if (!batchMode) return detail(result);
-      toggleSelection(result.resultId);
+      toggleSelection(result.resultId, card);
     });
     card.append(cardTools, image, caption);
     grid.append(card);
   }
 
+  function syncCard(card) {
+    const id = card.dataset.resultId;
+    const active = selectedIds.has(id);
+    card.classList.toggle('is-selected', active);
+    const check = card.querySelector('input');
+    if (check) check.checked = active;
+    card.querySelector('img')?.setAttribute('aria-label', (active ? '取消选择' : '选择') + '图片 ' + id);
+  }
+
   function syncBatchState() {
+    selectVisible.textContent = '选已加载 ' + Math.min(filteredItems.length, visibleCount) + ' 张';
+    selectAll.textContent = '选全部结果 ' + filteredItems.length + ' 张';
+    move.disabled = !selectedIds.size;
+    move.hidden = !api.setFolder || api.mode?.() === 'server';
     const amount = selectedIds.size;
     for (const control of [clearSelection, favoriteSelected, unfavoriteSelected, downloadSelected, deleteSelected]) {
       control.disabled = amount === 0;
@@ -446,10 +505,10 @@ export function createGalleryPage(api, { onError = () => {}, onNavigate = () => 
     setIconLabel(batchToggle, 'select', batchMode ? `已选择 ${amount} 张` : '批量选择');
   }
 
-  function render() {
-    grid.replaceChildren();
+  function render(append = false) {
+    if (!append) grid.replaceChildren();
     empty.remove();
-    for (const result of filteredItems.slice(0, visibleCount)) addCard(result);
+    for (const result of filteredItems.slice(grid.children.length, visibleCount)) addCard(result);
     count.textContent = filteredItems.length === allItems.length
       ? `${allItems.length} 张`
       : `${filteredItems.length} / ${allItems.length} 张`;
@@ -467,12 +526,14 @@ export function createGalleryPage(api, { onError = () => {}, onNavigate = () => 
     void backfillThumbnails();
   }
 
-  function applyFilters({ preserveSelection = false } = {}) {
+  function applyFilters({ preserveSelection = false, keepPage = preserveSelection } = {}) {
     if (!preserveSelection) selectedIds.clear();
     /* 聊天关掉了（回到角色列表）：别卡在「只看这个聊天」上什么都看不到。 */
     if (onlyThisChat && !hasChat(currentScope())) onlyThisChat = false;
-    filteredItems = filterGalleryItems(allItems, currentFilters());
-    visibleCount = PAGE_SIZE;
+    filteredItems = filterGalleryItems(allItems, currentFilters())
+      .filter(item => !role.value || (item.characterKey || '-') === role.value)
+      .filter(item => !folder.value || (item.favorite && item.folder === folder.value));
+    if (!keepPage) visibleCount = PAGE_SIZE;
     render();
   }
 
@@ -483,7 +544,7 @@ export function createGalleryPage(api, { onError = () => {}, onNavigate = () => 
     providerFilter.value = 'all';
     modelFilter.value = '';
     sourceFilter.value = '';
-    dateFilter.value = '';
+    dateFilter.value = role.value = folder.value = '';
     announce('');
     applyFilters();
   }
@@ -501,7 +562,7 @@ export function createGalleryPage(api, { onError = () => {}, onNavigate = () => 
       const data = await api.galleryMetadata();
       allItems = (data.items || []).map(normalizeGalleryItem);
       syncFilterOptions();
-      applyFilters();
+      applyFilters({ keepPage: true });
     } catch (error) {
       announce(error.message, true, error);
       allItems = [];
@@ -513,17 +574,20 @@ export function createGalleryPage(api, { onError = () => {}, onNavigate = () => 
     }
   }
 
-  async function batchFavorite(value) {
+  async function batchFavorite(value, targetFolder) {
     const ids = [...selectedIds];
-    const outcomes = await Promise.allSettled(ids.map(id => api.setFavorite(id, value)));
+    const positions = new Map(allItems.map((item, index) => [item.resultId, index]));
+    const outcomes = await runBatch(ids, id => targetFolder == null ? api.setFavorite(id, value) : api.setFolder(id, targetFolder));
     let success = 0;
     outcomes.forEach((outcome, index) => {
       if (outcome.status !== 'fulfilled') return;
       success += 1;
-      const itemIndex = allItems.findIndex(item => item.resultId === ids[index]);
+      studio?.updateImage(outcome.value);
+      const itemIndex = positions.get(ids[index]);
       if (itemIndex >= 0) allItems[itemIndex] = normalizeGalleryItem(outcome.value);
     });
     selectedIds.clear();
+    syncFilterOptions();
     applyFilters({ preserveSelection: true });
     announce(`${value ? '收藏' : '取消收藏'}成功 ${success} 张，失败 ${ids.length - success} 张`, success !== ids.length);
   }
@@ -534,12 +598,13 @@ export function createGalleryPage(api, { onError = () => {}, onNavigate = () => 
     const favoriteCount = items.filter(item => item.favorite).length;
     const favoriteWarning = favoriteCount ? `，其中 ${favoriteCount} 张已收藏` : '';
     if (!confirm(`确定永久删除选中的 ${items.length} 张图片${favoriteWarning}吗？此操作不可撤销。`)) return;
-    const outcomes = await Promise.allSettled(items.map(item => api.deleteResult(item.resultId)));
+    const outcomes = await runBatch(items, item => api.deleteResult(item.resultId));
     const deleted = new Set();
     outcomes.forEach((outcome, index) => {
       if (outcome.status === 'fulfilled') deleted.add(items[index].resultId);
     });
     allItems = allItems.filter(item => !deleted.has(item.resultId));
+    syncFilterOptions();
     for (const id of deleted) selectedIds.delete(id);
     applyFilters({ preserveSelection: true });
     announce(`删除成功 ${deleted.size} 张，失败 ${items.length - deleted.size} 张`, deleted.size !== items.length);
@@ -569,7 +634,7 @@ export function createGalleryPage(api, { onError = () => {}, onNavigate = () => 
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => applyFilters(), 120);
   });
-  for (const control of [favoriteFilter, providerFilter, modelFilter, sourceFilter, dateFilter]) {
+  for (const control of [favoriteFilter, providerFilter, modelFilter, sourceFilter, dateFilter, role, folder]) {
     control.addEventListener('change', () => applyFilters());
   }
   scopeToggle.addEventListener('click', () => {
@@ -592,26 +657,46 @@ export function createGalleryPage(api, { onError = () => {}, onNavigate = () => 
     render();
   });
   selectVisible.addEventListener('click', () => {
+    selectedIds.clear();
+    for (const item of filteredItems.slice(0, visibleCount)) selectedIds.add(item.resultId);
+    [...grid.children].forEach(syncCard);
+    syncBatchState();
+  });
+  selectAll.addEventListener('click', () => {
     for (const item of filteredItems) selectedIds.add(item.resultId);
-    render();
+    [...grid.children].forEach(syncCard);
+    syncBatchState();
+  });
+  move.addEventListener('click', () => {
+    const name = prompt('输入新建或已有的收藏夹名（最多 40 字）。留空移回普通收藏。', folder.value);
+    if (name == null) return;
+    void busy(() => batchFavorite(true, name.trim()));
   });
   clearSelection.addEventListener('click', () => {
     selectedIds.clear();
-    render();
+    [...grid.children].forEach(syncCard);
+    syncBatchState();
   });
+  async function busy(action) {
+    if (root.inert) return;
+    root.inert = true;
+    try { await action(); }
+    catch (error) { announce(error.message, true, error); }
+    finally { root.inert = false; }
+  }
   favoriteSelected.addEventListener('click', () => {
-    void batchFavorite(true).catch(error => announce(error.message || '批量收藏失败', true, error));
+    void busy(() => batchFavorite(true));
   });
   unfavoriteSelected.addEventListener('click', () => {
-    void batchFavorite(false).catch(error => announce(error.message || '批量取消收藏失败', true, error));
+    void busy(() => batchFavorite(false));
   });
   deleteSelected.addEventListener('click', () => {
-    void batchDelete().catch(error => announce(error.message || '批量删除失败', true, error));
+    void busy(batchDelete);
   });
   downloadSelected.addEventListener('click', batchDownload);
   loadMore.addEventListener('click', () => {
     visibleCount += PAGE_SIZE;
-    render();
+    render(true);
   });
 
   root.append(tools, filtersPanel, batchBar, heading, status, grid, loadMore);

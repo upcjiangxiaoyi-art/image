@@ -1,6 +1,7 @@
-export function createAutoQueue(generate) {
+export function createAutoQueue(generate, changed = () => {}) {
   const queue = [];
   const pending = new Set();
+  const cancelled = new Set();
   let running = false;
 
   async function drain() {
@@ -8,6 +9,7 @@ export function createAutoQueue(generate) {
     running = true;
     while (queue.length) {
       const tag = queue.shift();
+      changed();
       try {
         await generate(tag, 'auto');
       } catch (error) {
@@ -20,10 +22,21 @@ export function createAutoQueue(generate) {
   }
 
   return {
+    waiting: () => queue.slice(),
+    remove(tagId) {
+      const index = queue.findIndex(tag => tag.tagId === tagId);
+      if (index < 0) return false;
+      queue.splice(index, 1);
+      pending.delete(tagId);
+      cancelled.add(tagId);
+      changed();
+      return true;
+    },
     enqueue(tag) {
-      if (pending.has(tag.tagId)) return false;
+      if (cancelled.has(tag.tagId) || pending.has(tag.tagId)) return false;
       pending.add(tag.tagId);
       queue.push(tag);
+      changed();
       void drain();
       return true;
     },

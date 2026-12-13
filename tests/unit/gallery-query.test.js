@@ -132,17 +132,17 @@ test('批量收藏、取消收藏和删除只作用于当前筛选后选中的�
   assert.equal(page.root.querySelector('[data-result-id="cat-1"] input[type="checkbox"]').checked, true);
   firstCatImage.click();
   assert.equal(buttons().some(value => value.textContent === '已选择 0 张'), true);
-  click('选择当前结果');
+  click('选全部结果 2 张');
   click('批量收藏');
   await settle();
   assert.deepEqual(favoriteCalls, [['cat-1', true], ['cat-2', true]]);
 
-  click('选择当前结果');
+  click('选全部结果 2 张');
   click('取消收藏');
   await settle();
   assert.deepEqual(favoriteCalls.slice(2), [['cat-1', false], ['cat-2', false]]);
 
-  click('选择当前结果');
+  click('选全部结果 2 张');
   click('批量删除');
   await settle();
   assert.deepEqual(deleteCalls, ['cat-1', 'cat-2']);
@@ -458,7 +458,7 @@ test('2.6.0 画廊的样子：搜索框带放大镜，两个开关各带图标�
     assert.equal(iconOf(batchToggle), 'select');
     const batch = [...root.querySelector('.stia-gallery-batch').children];
     assert.equal(root.querySelector('.stia-gallery-batch').hidden, false);
-    assert.deepEqual(batch.map(node => node.textContent), ['选择当前结果', '取消全选', '批量收藏', '取消收藏', '批量下载', '批量删除', '退出批量']);
+    assert.deepEqual(batch.map(node => node.textContent), ['选已加载 2 张', '选全部结果 2 张', '取消全选', '放入收藏夹', '批量收藏', '取消收藏', '批量下载', '批量删除', '退出批量']);
     assert.ok(batch.at(-1).classList.contains('stia-gallery-batch__exit'));
     assert.deepEqual(blankIcons(root), []);
     byText('退出批量').click();
@@ -586,4 +586,51 @@ test('2.7.0 画廊里点开一张后在看图器里左右翻：按画廊现在�
     globalThis.window = previous.window;
     Object.defineProperty(globalThis, 'navigator', { configurable: true, value: previous.navigator });
   }
+});
+
+test('追加、单选、收藏保留前面的格子，区分已加载和所有搜索结果', async t => {
+  const dom = new JSDOM('<body></body>');
+  const previous = globalThis.document;
+  globalThis.document = dom.window.document;
+  t.after(() => { globalThis.document = previous; dom.window.close(); });
+  const items = Array.from({ length: 83 }, (_, i) => item({ resultId: 'i' + i }));
+  const page = createGalleryPage({
+    galleryMetadata: async () => ({ items }),
+    setFavorite: async (id, favorite) => ({ ...items.find(r => r.resultId === id), favorite }),
+    fileUrl: id => '/' + id,
+  });
+  document.body.append(page.root);
+  await page.load();
+  const click = label => [...document.querySelectorAll('button')].find(b => b.textContent === label).click();
+  const first = document.querySelector('article');
+  click('加载更多');
+  assert.ok(first.isConnected);
+  first.querySelector('button').click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(document.querySelectorAll('article').length, 60);
+  assert.ok(first.isConnected);
+  click('批量选择');
+  const current = document.querySelector('article');
+  current.querySelector('img').click();
+  assert.ok(current.isConnected);
+  click('选全部结果 83 张');
+  assert.ok(page.root.textContent.includes('已选择 83 张'));
+  click('选已加载 60 张');
+  assert.ok(page.root.textContent.includes('已选择 60 张'));
+});
+
+test('批量任务最多同时两项，单张失败不影响后面的图', async () => {
+  const { runBatch } = await import('../../src/ui/pages/gallery/gallery.js');
+  let active = 0;
+  let peak = 0;
+  const done = await runBatch([1, 2, 3, 4, 5], async n => {
+    peak = Math.max(peak, ++active);
+    await new Promise(resolve => setImmediate(resolve));
+    active--;
+    if (n === 2) throw Error('failed');
+    return n;
+  });
+  assert.equal(peak, 2);
+  assert.equal(done[1].status, 'rejected');
+  assert.equal(done[4].value, 5);
 });

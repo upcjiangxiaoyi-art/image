@@ -75,3 +75,21 @@ test('流式输出期间不排自动生图，写完后只排定稿里的那个�
   assert.notEqual(finalTagId, streamedTagId, '定稿的提示词变了，标签随之更新');
   assert.equal(enqueued[0].tagId, finalTagId, '排进队的是定稿里的标签，不会轮到一个已经不存在的标签');
 });
+
+test('任务里取消排队后，重挂同一张卡也不会再自动画', async () => {
+  const calls = [];
+  let release;
+  const queue = createAutoQueue(async tag => {
+    calls.push(tag.tagId);
+    await new Promise(resolve => { release = resolve; });
+  });
+  queue.enqueue({ tagId: 'running' });
+  queue.enqueue({ tagId: 'waiting' });
+  assert.equal(queue.waiting().length, 1);
+  assert.equal(queue.remove('running'), false);
+  assert.equal(queue.remove('waiting'), true);
+  assert.equal(queue.enqueue({ tagId: 'waiting' }), false);
+  release();
+  await nextTurn();
+  assert.deepEqual(calls, ['running']);
+});

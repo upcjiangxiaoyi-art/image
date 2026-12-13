@@ -10,6 +10,7 @@ import { extension_settings, getContext } from '../../../extensions.js';
 import { accountStorage } from '../../../util/AccountStorage.js';
 import { createStCompat } from './src/ui/compat/st-api.js';
 import { createApiClient } from './src/ui/api/client.js';
+import { createStudio } from './src/ui/studio.js';
 import { createStore } from './src/ui/state/store.js';
 import { createAutoQueue } from './src/ui/state/auto-queue.js';
 import { createMessageRenderer } from './src/ui/renderer/message-renderer.js';
@@ -103,19 +104,26 @@ const controller = createGenerationController({
   store,
   compat,
   onProblem: reportProblem,
-  onSucceeded: () => { setTimeout(() => void runGalleryCleanup(), GALLERY_CLEANUP_AFTER_RESULT_MS); },
+  confirmManual: () => !studio.options.guard || confirm('确认发起新的生图请求？会消耗当前线路额度。'),
+  onTask: (tag, attempt) => studio.task(tag, attempt),
+  onSucceeded: () => {
+    if (studio.options.notify) globalThis.toastr?.success?.('图片已存入画廊', '画笺', { timeOut: 2400 });
+    setTimeout(() => void runGalleryCleanup(), GALLERY_CLEANUP_AFTER_RESULT_MS); },
   onError: reportError,
 });
 const { generate } = controller;
 
-const autoQueue = createAutoQueue(generate);
+const autoQueue = createAutoQueue(generate, () => studio.refresh());
+const studio = createStudio({ api, compat, store, generate, storage: accountStorage,
+  queue: autoQueue, hidePanel: () => panel.hide() });
 let panel;
 let promptOverrideDialog;
 const actions = {
-  generate,
+  studio, generate,
   adjustRegenerate: async (tag, context = {}) => {
     const provider = store.state.settings.generationProvider || 'openai';
     const value = await promptOverrideDialog.open({
+      draftKey: JSON.stringify([tag.chatId, tag.tagId, context.result?.resultId, provider]),
       prompt: context.prompt || tag.prompt,
       negativePrompt: provider === 'novelai'
         ? (context.negativePrompt || store.state.novelAi?.negativePrompt || '')
@@ -279,7 +287,7 @@ function announceUpdate() {
 
 function initialize() {
   errorDialog = createErrorDialog();
-  panel = createToolPanel({ api, store, onError: reportError });
+  panel = createToolPanel({ api, store, studio, onError: reportError });
   promptOverrideDialog = createPromptOverrideDialog();
   installToolButton();
   events.bind();

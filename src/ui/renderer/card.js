@@ -258,6 +258,7 @@ export function createCard({
   api,
   getState,
   getSettings = () => ({}),
+  studio,
   onGenerate,
   onAdjustRegenerate,
   onOpenGallery,
@@ -298,7 +299,7 @@ export function createCard({
   const imageCache = new Map();
   let openCurrentImage = null;
   /* 在卡片上翻看这张卡的其他图：viewingId 是正在看的那张；只是看，不改记录里显示哪张，
-     有新图画好时回到新图。翻过一次以后其余几张在后台先加载好。 */
+     有新图画好时回到新图。翻过一次以后只预取相邻两张。 */
   let viewingId = null;
   let lastLatestId = null;
   let preloadOthers = false;
@@ -797,7 +798,9 @@ export function createCard({
       viewingId = null;
     }
     /* 卡片上显示、下面信息跟着的那张：在翻看就是正在看的，不然是最新那张。 */
-    const shown = (viewingId && available.find(result => result.resultId === viewingId)) || latest;
+    const pinned = studio?.cover(tag.tagId);
+    const shown = (viewingId && available.find(result => result.resultId === viewingId))
+      || (pinned && available.find(result => result.resultId === pinned)) || latest;
     const shownIndex = shown ? available.indexOf(shown) : -1;
     const described = describeResult(state, shown);
     const actualPrompt = described.prompt;
@@ -856,7 +859,7 @@ export function createCard({
     const signature = JSON.stringify([
       attempt?.attemptId, attempt?.status, attempt?.requestMode, attempt?.statusMessage,
       attempt?.model, attempt?.provider, attempt?.errorMessage, attempt?.remoteImages, attempt?.stage, attempt?.upload?.bytes, size,
-      shown?.resultId, shown?.provider, src, available.map(result => result.resultId), shownIndex,
+      pinned, studio?.options.compact, shown?.favorite, shown?.resultId, shown?.provider, src, available.map(result => result.resultId), shownIndex,
       Boolean(state.tag?.resultIds?.length), actualPrompt, actualNegativePrompt, canAdjust, ratioLabel,
       running.map(item => item.attemptId),
       chooser && [chooser.mode, chooser.attemptId, chooser.presets, chooser.reference?.path || chooser.reference?.resultId, chooser.uploading, chooser.error],
@@ -933,11 +936,12 @@ export function createCard({
       const media = document.createElement('div');
       media.className = 'stia-card__media';
       const sources = available.map(result => api.fileUrl(result.resultId));
+      const nearby = sources.slice(Math.max(0, shownIndex - 1), shownIndex + 2);
       for (const key of imageCache.keys()) {
-        if (!sources.includes(key)) imageCache.delete(key);
+        if (sources.length <= 3 ? !sources.includes(key) : !nearby.includes(key)) imageCache.delete(key);
       }
       const image = imageFor(src);
-      if (preloadOthers) sources.forEach(source => imageFor(source, { eager: true }));
+      if (preloadOthers) nearby.forEach(source => imageFor(source, { eager: true }));
       image.alt = actualPrompt.slice(0, 120);
       const openOriginal = () => {
         const options = originalOptions(shown.resultId);
@@ -1029,11 +1033,27 @@ export function createCard({
       if (actions.children.length >= 4) actions.classList.add('stia-actions--pairs');
       body.append(completion);
       const details = infoList(info);
-      if (details) body.append(details);
+      if (details && !studio?.options.compact) body.append(details);
       const choosing = chooser?.mode === 'regenerate' || chooser?.mode === 'reference';
       /* 选预设重新生成时先收起翻看：「原渠道」是按打开时看的那张标的。 */
       if (available.length > 1 && !choosing) body.append(pager(shownIndex, available.length));
-      body.append(choosing ? (chooser.mode === 'reference' ? referenceChooser() : rerollChooser(attempt)) : actions);
+      if (choosing) body.append(chooser.mode === 'reference' ? referenceChooser() : rerollChooser(attempt));
+      else if (studio?.options.compact) {
+        const more = document.createElement('details');
+        const summary = document.createElement('summary');
+        summary.textContent = '更多操作与参数';
+        const main = document.createElement('div');
+        main.className = 'stia-tools';
+        main.append(...[...actions.children].slice(0, 3));
+        more.append(summary);
+        if (details) more.append(details);
+        if (actions.children.length) more.append(actions);
+        more.append(studio.tools(tag, available, shown, render));
+        body.append(main, more);
+      } else {
+        body.append(actions);
+        if (studio) body.append(studio.tools(tag, available, shown, render));
+      }
       if (running.length) body.append(backgroundNote(running));
       body.append(promptDetails(actualPrompt));
       root.append(media, body);
@@ -1206,6 +1226,7 @@ export function createCard({
       attempt,
     }), 'pencil'));
     body.append(promptDetails(actualPrompt), actions);
+    if (studio) body.append(studio.tools(tag, available, null, render));
     if (running.length) body.append(backgroundNote(running));
     root.append(body);
   }

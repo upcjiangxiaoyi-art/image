@@ -719,8 +719,8 @@ export function createDirectApiClient({
 
   /* 在聊天里找这个标签（当前这一版或滑动存档），连同侧文件里的记录。侧文件还没读好、或记录丢了
      （换过聊天名、分支出来的聊天）就按楼里的信息临时拼一条，之后 resolveTags 会按画廊补齐并写回。 */
-  function findTag(tagId) {
-    const found = locateTag(compat.chat(), tagId, { isStreaming: compat.isStreaming });
+  function findTag(tagId, messageIdHint) {
+    const found = locateTag(compat.chat(), tagId, { isStreaming: compat.isStreaming, messageIdHint });
     if (!found) return null;
     const store = currentTagStore();
     const record = store?.get(tagId)
@@ -742,8 +742,8 @@ export function createDirectApiClient({
       .sort((left, right) => (Number(left.generationIndex) || 0) - (Number(right.generationIndex) || 0));
   }
 
-  function stateOf(tagId) {
-    const found = findTag(tagId);
+  function stateOf(tagId, messageIdHint) {
+    const found = findTag(tagId, messageIdHint);
     if (!found) return { tagId, tag: null, attempts: [], results: [] };
     const { record, prompt } = found;
     const available = displayableResultIds(record, lookup);
@@ -1189,6 +1189,8 @@ export function createDirectApiClient({
       tagId: input.tagId,
       generationIndex: source.generationIndex,
       chatId: input.chatId,
+      characterKey: attempt.characterKey || '',
+      characterName: attempt.characterName || '',
       messageUuid: input.messageUuid,
       prompt: input.prompt,
       negativePrompt: attempt.negativePromptSnapshot || '',
@@ -1546,11 +1548,11 @@ export function createDirectApiClient({
   }
 
   /* adoptOrphans：加载聊天时（不是新消息）顺手认领挂在旧 ID 上的图，见 adoptOrphanResults。 */
-  async function resolveTags(tagIds, { adoptOrphans = false } = {}) {
+  async function resolveTags(tagIds, { adoptOrphans = false, messageIdHint } = {}) {
     await ensureReady();
     const store = await ensureTagStore();
     for (const tagId of tagIds) {
-      const found = findTag(tagId);
+      const found = findTag(tagId, messageIdHint);
       if (!found) continue;
       if (Array.isArray(found.tag?.attempts)) void migrateLegacyAttempts(tagId);
       for (const attempt of attemptStore.forTag(tagId)) {
@@ -1608,7 +1610,7 @@ export function createDirectApiClient({
       if (adoptedAuto) next.autoAttempted = true;
       store.update(tagId, next);
     }
-    return tagIds.map(stateOf);
+    return tagIds.map(id => stateOf(id, messageIdHint));
   }
 
   /* 识别一楼：正文里的 <draw> 对上 tagId，记录放进侧文件，楼里只放引用 { messageUuid, tagIds }。
@@ -1841,15 +1843,41 @@ export function createDirectApiClient({
     if (provider === 'novelai' && !artistPreset) {
       throw new DirectError('PRESET_NOT_CONFIGURED', '找不到所选画师串预设');
     }
+    const recipe = input.recipe;
+    if (input.exactReferences && preset && preset.id !== input.presetId) {
+      throw new DirectError('VALIDATION_FAILED', '所选预设已删除，请重新选择');
+    }
+    if (recipe) {
+      if (recipe.provider !== provider || (preset ? preset.id !== input.presetId : artistPreset.id !== input.artistPresetId)) {
+        throw new DirectError('VALIDATION_FAILED', '原预设不可用，请检查引擎和线路');
+      }
+      // 配方只生成一张，别让当前线路的额外参数覆盖刚确认的内容。
+      if (preset) {
+        if (preset.extraBody) {
+          delete preset.extraBody.n;
+          if (recipe.size) delete preset.extraBody.size;
+          if (recipe.quality) delete preset.extraBody.quality;
+        }
+        if (recipe.quality) preset.sendQuality = true;
+      }
+      if (preset && recipe.size) preset.sendSize = true;
+      if (preset && recipe.model) preset.selectedModel = recipe.model;
+      if (novelAi && Number.isInteger(recipe.seed)) novelAi.seed = recipe.seed;
+      if (novelAi && recipe.model) novelAi.model = recipe.model;
+      if (artistPreset && typeof recipe.artist === 'string') artistPreset.prompt = recipe.artist;
+      if (artistPreset && typeof recipe.negativeArtist === 'string') artistPreset.negativePrompt = recipe.negativeArtist;
+    }
     const apiKey = provider === 'novelai' ? getNovelAiKey() : getApiKey(preset.id);
-    const requestedSize = provider === 'novelai'
+    const requestedSize = recipe?.size || (provider === 'novelai'
       ? (novelAi.ratioMap?.[input.parameters?.ratio] || novelAi.defaultSize)
-      : (preset.ratioMap?.[input.parameters?.ratio] || preset.defaultSize);
+      : (preset.ratioMap?.[input.parameters?.ratio] || preset.defaultSize));
+
+
     /* 参考图只有 GPT 这边有：明确指定的加这个角色用的那组。记在生成记录和画廊记录上的只是路径。
        高保真开关记在组上，带图请求读的是 preset.referenceFidelity，抄到这份预设副本上。 */
     const referenceSet = provider === 'novelai' ? null : resolveReferenceSet();
     if (preset) preset.referenceFidelity = referenceSet?.referenceFidelity === 'high' ? 'high' : '';
-    const references = provider === 'novelai' ? [] : planReferences(input, referenceSet);
+    const references = provider === 'novelai' ? [] : planReferences(input, input.exactReferences ? null : referenceSet);
     /* 这条线路这一天里已经明确拒过的参数，一开始就不带（preset 是这次请求用的副本，不动存着的预设）。 */
     const line = preset ? lineKey(preset, references.length > 0) : '';
     const remembered = preset
@@ -1860,6 +1888,8 @@ export function createDirectApiClient({
       attemptId: input.attemptId,
       tagId: input.tagId,
       requestMode: input.requestMode,
+      characterKey: characterKey(),
+      characterName: compat.currentCharacterName?.() || '',
       provider,
       presetId: provider === 'novelai' ? 'novelai' : preset.id,
       presetNameSnapshot: provider === 'novelai' ? 'NovelAI' : preset.name,
@@ -2283,13 +2313,16 @@ export function createDirectApiClient({
     return { items: clone(items), total: items.length };
   }
 
-  async function setFavorite(resultId, favorite) {
+  async function setFavorite(resultId, favorite, folder) {
     await ensureReady();
     const result = resultIndex.get(resultId);
     if (!result || result.status !== 'available') {
       throw new DirectError('VALIDATION_FAILED', '找不到图片');
     }
-    const updated = await metadataStore.update(resultId, { favorite: favorite === true });
+    const updated = await metadataStore.update(resultId, {
+      favorite: favorite === true,
+      ...(folder != null || !favorite ? { folder: favorite ? String(folder).trim().slice(0, 40) : '' } : {}),
+    });
     rememberResult(updated);
     return clone(updated);
   }

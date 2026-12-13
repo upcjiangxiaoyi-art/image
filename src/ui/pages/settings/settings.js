@@ -148,7 +148,7 @@ function actionTitle(control) {
   return label ? `${label}失败` : '设置操作失败';
 }
 
-export function createToolPanel({ api, store, onError = () => {} }) {
+export function createToolPanel({ api, store, studio, onError = () => {} }) {
   const overlay = document.createElement('div');
   overlay.className = 'stia-overlay';
   overlay.hidden = true;
@@ -181,11 +181,12 @@ export function createToolPanel({ api, store, onError = () => {} }) {
   const settingsTab = action('设置', () => showTab('settings'), true);
   const galleryTab = action('画廊', () => showTab('gallery'));
   tabs.append(settingsTab, galleryTab);
+  if (studio) tabs.append(action('任务', () => studio.openTasks()));
 
   const settingsPage = document.createElement('section');
   settingsPage.className = 'stia-settings-page';
   /* 从画廊跳去聊天里的某一楼：先把这个面板关掉。 */
-  const gallery = createGalleryPage(api, { onError, onNavigate: () => hide() });
+  const gallery = createGalleryPage(api, { studio, onError, onNavigate: () => hide() });
   gallery.root.hidden = true;
 
   const enabled = input('checkbox');
@@ -1973,6 +1974,7 @@ export function createToolPanel({ api, store, onError = () => {} }) {
   settingsPage.append(
     pageHeading,
     quickSection,
+    ...(studio ? [studio.settings] : []),
     engineSwitch,
     apiSection,
     generationSection,
@@ -2127,13 +2129,20 @@ export function createToolPanel({ api, store, onError = () => {} }) {
     syncBackupControls();
   });
 
+  let galleryTop = 0;
+  let pageToken = 0;
   function showTab(name) {
+    const token = ++pageToken;
+    if (!gallery.root.hidden && !overlay.hidden && panel.scrollTop > 0) galleryTop = panel.scrollTop;
     const isSettings = name === 'settings';
     settingsPage.hidden = !isSettings;
     gallery.root.hidden = isSettings;
     settingsTab.classList.toggle('stia-button--primary', isSettings);
     galleryTab.classList.toggle('stia-button--primary', !isSettings);
-    if (!isSettings) void gallery.load({ reset: true });
+    if (isSettings) panel.scrollTop = 0;
+    else void gallery.load({ reset: true }).then(() => {
+      if (pageToken === token && !overlay.hidden) panel.scrollTop = galleryTop;
+    });
   }
 
   function show(tabName = 'settings') {
@@ -2143,10 +2152,12 @@ export function createToolPanel({ api, store, onError = () => {} }) {
     /* 打开面板时重读参考图组：换了聊天，「当前角色出图用」要跟着换。 */
     void loadReferenceSets();
     void loadStorageStatus();
-    close.focus();
+    close.focus({ preventScroll: true });
   }
 
   function hide() {
+    if (!gallery.root.hidden) galleryTop = panel.scrollTop;
+    pageToken++;
     overlay.hidden = true;
     document.body.classList.remove('stia-modal-open');
   }
@@ -2155,7 +2166,7 @@ export function createToolPanel({ api, store, onError = () => {} }) {
     if (event.target === overlay) hide();
   });
   document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && !overlay.hidden) hide();
+    if (event.key === 'Escape' && !overlay.hidden && !document.querySelector('.stia-studio[open]')) hide();
   });
   panel.append(header, tabs, settingsPage, gallery.root);
   overlay.append(panel);

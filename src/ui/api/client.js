@@ -218,6 +218,7 @@ export function createApiClient({
     galleryMetadata: () => selected().galleryMetadata(),
     cleanupGallery: () => selected().cleanupGallery(),
     deleteResult: resultId => selected().deleteResult(resultId),
+    setFolder: (id, folder) => direct.setFavorite(id, true, folder),
     setFavorite: (resultId, favorite) => selected().setFavorite(resultId, favorite),
     fileUrl: resultId => direct.hasResult(resultId)
       ? direct.fileUrl(resultId)

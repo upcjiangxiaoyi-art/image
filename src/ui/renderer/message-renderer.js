@@ -428,6 +428,7 @@ export function createMessageRenderer(dependencies) {
       api,
       getState: stateFor,
       getSettings: () => store.state.settings,
+      studio: actions.studio,
       onGenerate: actions.generate,
       onAdjustRegenerate: actions.adjustRegenerate,
       onOpenGallery: actions.openGallery,
@@ -606,5 +607,11 @@ export function createMessageRenderer(dependencies) {
     }
   });
 
-  return { mount, renderTag, removeCard };
+  // 切换聊天后放掉与旧页面一起卸载的卡片，避免长时间持有离屏原图。
+  function releaseDetached() {
+    for (const [id, card] of cards) {
+      if (!card.root.isConnected) cards.delete(id);
+    }
+  }
+  return { mount, renderTag, removeCard, releaseDetached };
 }

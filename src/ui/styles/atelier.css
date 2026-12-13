@@ -2831,3 +2831,68 @@
     background: var(--stia-bg);
   }
 }
+
+/* 手机工具区只在用户打开时创建，不启用动画或背景模糊。 */
+.stia-studio {
+  box-sizing: border-box;
+  width: min(94vw, 680px);
+  max-height: 88dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin: auto;
+  padding: 0;
+  background: var(--stia-bg);
+  color: var(--stia-text);
+  border: 1px solid var(--stia-border);
+  border-radius: 18px;
+  font: 14px/1.5 var(--stia-font);
+}
+.stia-studio::backdrop { background: rgb(0 0 0 / 65%); }
+.stia-studio header, .stia-ref-row, .stia-tools, .stia-refs {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.stia-studio header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--stia-bg);
+  padding: 10px 14px;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--stia-border);
+}
+.stia-work, .stia-job, .stia-pair > div {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.stia-work { padding: 14px; }
+.stia-job { border-bottom: 1px solid var(--stia-border); padding-bottom: 12px; }
+.stia-work textarea, .stia-work select, .stia-work input[type=range] {
+  width: 100%; min-width: 0; box-sizing: border-box; font-size: 16px;
+  background: var(--stia-input); color: var(--stia-input-text); border-radius: 10px;
+  padding: 8px; border: 1px solid var(--stia-border);
+}
+.stia-preferences { display: block; border: 1px solid var(--stia-border); border-radius: 12px; }
+.stia-preferences label { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.stia-tools { margin-top: 8px; }
+.stia-tools .stia-button { flex: 1 1 84px; padding-inline: 5px; }
+.stia-studio .stia-button, .stia-tools .stia-button { min-height: 44px; }
+.stia-ref-row img, .stia-refs img { width: 54px; height: 66px; object-fit: contain; }
+.stia-ref-row span { flex: 1; min-width: 50px; }
+.stia-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.stia-pair.single { grid-template-columns: minmax(0,1fr); }
+.stia-pair.single:not(.right) > :last-child, .stia-pair.single.right > :first-child { display: none; }
+.stia-crop { overflow: auto; height: min(42dvh, 410px); background: #111; border-radius: 8px; }
+.stia-crop img {
+  display: block; width: calc(100% * var(--studio-scale, 1)); max-width: none;
+  height: calc(100% * var(--studio-scale, 1)); max-height: none; object-fit: contain;
+}
+@media (pointer: coarse) {
+  .stia-card .stia-button, .stia-gallery-batch .stia-button, .stia-tabs .stia-button { min-height: 44px; }
+  .stia-card summary { min-height: 40px; align-content: center; }
+}

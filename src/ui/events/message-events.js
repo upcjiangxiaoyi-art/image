@@ -99,7 +99,7 @@ export function createMessageEvents({
     renderer.mount(messageId, tags);
     try {
       /* 加载聊天时（不是新消息）顺手把挂在旧 ID 上的图认领回来。 */
-      const resolved = await api.resolveTags(tags.map(tag => tag.tagId), { adoptOrphans: !live });
+      const resolved = await api.resolveTags(tags.map(tag => tag.tagId), { adoptOrphans: !live, messageIdHint: messageId });
       for (const value of resolved) store.applyResolvedTag(value.tagId, value);
     } catch (error) {
       store.set({ serviceError: error });
@@ -135,6 +135,7 @@ export function createMessageEvents({
     for (const messageId of ids) {
       await processMessage(messageId, { live: false });
     }
+    renderer.releaseDetached?.();
     hydrated = true;
     try {
       onHydrated();
@@ -227,7 +228,7 @@ export function createMessageEvents({
   }
 
   function scanChangedSources() {
-    if (!hydrated) return;
+    if (!hydrated || globalThis.document?.hidden) return;
     const chatId = compat.currentChatId();
     if (chatId !== cachedChatId) {
       cachedChatId = chatId;
@@ -247,6 +248,9 @@ export function createMessageEvents({
   }
 
   function bind() {
+    globalThis.document?.addEventListener?.('visibilitychange', () => {
+      if (!document.hidden) scanChangedSources();
+    });
     compat.on(['GENERATION_STARTED'], (_type, _params, dryRun) => {
       if (dryRun) return;
       pauseObserver();

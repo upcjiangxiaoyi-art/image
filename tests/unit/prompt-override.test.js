@@ -321,3 +321,24 @@ test('2.17.1 改过字以后点到弹窗外面不会把改的东西丢掉；没�
   outside();
   assert.equal(await untouched, null);
 });
+
+test('取消编辑后草稿按图隔离，主动点恢复才填回', async t => {
+  withDom(t);
+  const dialog = createPromptOverrideDialog();
+  const restore = [...dialog.root.querySelectorAll('button')].find(b => b.textContent === '恢复上次草稿');
+  const field = dialog.root.querySelector('textarea');
+  let p = dialog.open({ prompt: 'a', draftKey: 'one' });
+  field.value = 'changed';
+  cancelButton(dialog).click();
+  await p;
+  p = dialog.open({ prompt: 'b', draftKey: 'two' });
+  assert.ok(restore.hidden);
+  cancelButton(dialog).click();
+  await p;
+  p = dialog.open({ prompt: 'a', draftKey: 'one' });
+  assert.equal(field.value, 'a');
+  restore.click();
+  assert.equal(field.value, 'changed');
+  submitButton(dialog).click();
+  assert.equal((await p).prompt, 'changed');
+});
