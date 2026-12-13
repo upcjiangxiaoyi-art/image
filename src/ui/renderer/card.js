@@ -170,12 +170,14 @@ function infoList(info) {
      不让这一栏时有时无。什么记录都没有的老图片整块不显示。 */
   const known = Boolean(info.preset || info.model);
   const qualityUnknown = !info.quality && known && info.presetLabel === '预设';
-  const items = [
+  return infoRows([
     [info.presetLabel, info.preset, 'is-start'],
     ['画质', qualityUnknown ? '未记录' : info.quality, 'is-end'],
     ['模型', info.model, 'is-wide'],
-    ['参考图', info.references ? `带了 ${info.references} 张${info.fidelityRejected ? '（这条线路不认高保真）' : ''}` : '', 'is-wide'],
-  ].filter(([, value]) => value);
+  ].filter(([, value]) => value), qualityUnknown);
+}
+
+function infoRows(items, qualityUnknown = false) {
   if (!items.length) return null;
   const list = document.createElement('dl');
   list.className = 'stia-card__info';
@@ -1025,6 +1027,10 @@ export function createCard({
         summary.append(icon('chevron-right'), label);
         const inside = document.createElement('div');
         inside.className = 'stia-card__drawer-body';
+        if (info.references) {
+          const note = info.fidelityRejected ? '（这条线路不认高保真）' : '';
+          inside.append(infoRows([['参考图', `带了 ${info.references} 张${note}`, 'is-wide']]));
+        }
         const extra = document.createElement('div');
         extra.className = 'stia-tools';
         const original = button('原图', '', openOriginal, 'expand');

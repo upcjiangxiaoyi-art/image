@@ -527,6 +527,15 @@ test('出图后卡片下方显示这张图的预设、画质、模型，尺寸�
   assert.equal(drawer.querySelector('.stia-card__info, .stia-card__completion'), null);
   assert.equal(body.querySelector('.stia-prompt').closest('.stia-card__drawer'), null);
 
+  state.results = [{ ...result, references: ['a.png', 'b.png'],
+    compatibilityRetry: { adjustedParameters: ['input_fidelity'] } }];
+  card.render();
+  const closed = card.root.querySelector('.stia-card__drawer');
+  assert.equal(closed.open, false);
+  assert.equal(closed.querySelector('.stia-card__info').textContent, '参考图带了 2 张（这条线路不认高保真）');
+  assert.equal(card.root.querySelector('.stia-card__body > .stia-card__info').textContent,
+    '预设纯爱2.5画质max模型gpt-image-2.5-sunburst');
+  state.results = [result];
   const { qualitySnapshot: _old, ...beforeQualityWasRecorded } = producer;
   state = { ...state, attempts: [beforeQualityWasRecorded] };
   card.render();
