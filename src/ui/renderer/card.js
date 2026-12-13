@@ -295,6 +295,10 @@ export function createCard({
      同一张图沿用原来那个已经加载、解码好的 <img>。不然每次都换新元素，图片重新加载，
      看起来就是在闪，展开的「查看提示词」也会被收起。 */
   let lastSignature = null;
+  let drawer = null;
+  let resultPrompt = null;
+  let drawerOpen = false;
+  let promptOpen = false;
   /* 按地址缓存这张卡的 <img>：同一张图沿用已经加载、解码好的元素，左右翻看来回切也不重新加载。 */
   const imageCache = new Map();
   let openCurrentImage = null;
@@ -879,6 +883,10 @@ export function createCard({
     }
     lastSignature = signature;
     timerNodes = [];
+    // 预设切换、收藏和翻图都会重新绘制。同一张卡的两个开合状态单独记住。
+    if (drawer) drawerOpen = drawer.open;
+    if (resultPrompt) promptOpen = resultPrompt.open;
+    drawer = resultPrompt = null;
     root.replaceChildren();
     root.className = 'stia-card';
 
@@ -984,78 +992,67 @@ export function createCard({
       }
       completion.append(status, meta);
       const actions = document.createElement('div');
-      actions.className = 'stia-actions stia-actions--fill';
-      /* 第一行三个：重新生成宽一点，原图、画廊各占一份；字都在一行里，三个一样高。
-         「原图」打开看图器：放大看、长按保存、分享都在那里（点图片本身也一样）。 */
-      const original = button('原图', 'stia-card__action-side', openOriginal, 'expand');
-      original.setAttribute('aria-label', '查看原图、保存');
-      original.title = '查看原图、保存';
-      actions.append(
-        button('重新生成', 'stia-card__action-main', () => openChooser('regenerate', {
-          originalId: shown.presetId || producer?.presetId || '',
-        }), 'refresh'),
-        original,
-        button('画廊', 'stia-card__action-side', () => onOpenGallery(tag.tagId), 'grid'),
-      );
-      if (canReference) {
-        actions.append(button('参考重画', '', () => openChooser('reference', {
-          originalId: shown.presetId || producer?.presetId || '',
-          reference: { resultId: shown.resultId },
-        }), 'portrait'));
-      }
-      /* 和「参考重画」各占一半；没有「参考重画」时自己一行。有「备用」时它俩排一行（见下面的排法）。 */
-      if (canSwitch) actions.append(presetSwitch(choices));
-      if (canBackup) actions.append(backupSwitch(backup));
-      if (canAdjust) {
-        actions.append(button('调整后重绘', '', () => onAdjustRegenerate(tag, {
-          prompt: actualPrompt,
-          negativePrompt: actualNegativePrompt,
-          provider: shown.provider || attempt?.provider || 'openai',
-          result: shown,
-          attempt,
-        }), 'pencil'));
-      }
-      /* 第一行那三个之后的，两个一行，最后落单的占一整行。「预设」「备用」是一对，要排在同一行：
-         它俩前面要是只剩半行（比如「参考重画」已经占了一半），就让前面那个占一整行。 */
-      actions.classList.add('stia-actions--result');
-      const rest = [...actions.children].slice(3);
-      let half = null;
-      rest.forEach((node, index) => {
-        const startsPair = node.classList.contains('stia-card__preset')
-          && rest[index + 1]?.classList.contains('stia-card__backup');
-        if (startsPair && half) {
-          half.classList.add('is-wide');
-          half = null;
-        }
-        half = half ? null : node;
-      });
-      half?.classList.add('is-wide');
-      if (actions.children.length >= 4) actions.classList.add('stia-actions--pairs');
-      body.append(completion);
-      const details = infoList(info);
-      if (details && !studio?.options.compact) body.append(details);
       const choosing = chooser?.mode === 'regenerate' || chooser?.mode === 'reference';
-      /* 选预设重新生成时先收起翻看：「原渠道」是按打开时看的那张标的。 */
-      if (available.length > 1 && !choosing) body.append(pager(shownIndex, available.length));
-      if (choosing) body.append(chooser.mode === 'reference' ? referenceChooser() : rerollChooser(attempt));
-      else if (studio?.options.compact) {
-        const more = document.createElement('details');
-        const summary = document.createElement('summary');
-        summary.textContent = '更多操作与参数';
-        const main = document.createElement('div');
-        main.className = 'stia-tools';
-        main.append(...[...actions.children].slice(0, 3));
-        more.append(summary);
-        if (details) more.append(details);
-        if (actions.children.length) more.append(actions);
-        more.append(studio.tools(tag, available, shown, render));
-        body.append(main, more);
+      resultPrompt = promptDetails(actualPrompt);
+      resultPrompt.open = promptOpen;
+      if (choosing) {
+        body.append(chooser.mode === 'reference' ? referenceChooser() : rerollChooser(attempt), resultPrompt);
       } else {
-        body.append(actions);
-        if (studio) body.append(studio.tools(tag, available, shown, render));
+        actions.className = 'stia-actions stia-actions--result stia-actions--pairs';
+        actions.append(
+          button('重新生成', 'stia-card__action-main', () => openChooser('regenerate', {
+            originalId: shown.presetId || producer?.presetId || '',
+          }), 'refresh'),
+          button('画廊', 'stia-card__action-side', () => onOpenGallery(tag.tagId), 'grid'),
+        );
+        if (canSwitch) actions.append(presetSwitch(choices));
+        if (canBackup) actions.append(backupSwitch(backup));
+        if (actions.children.length === 3) actions.children[2].classList.add('is-wide');
+
+        const footer = document.createElement('div');
+        footer.className = 'stia-card__folds';
+        drawer = document.createElement('details');
+        drawer.className = 'stia-card__drawer';
+        drawer.open = drawerOpen;
+        const summary = document.createElement('summary');
+        const label = document.createElement('span');
+        label.textContent = '更多操作';
+        summary.append(icon('chevron-right'), label);
+        const inside = document.createElement('div');
+        inside.className = 'stia-card__drawer-body';
+        inside.append(completion);
+        if (available.length > 1) inside.append(pager(shownIndex, available.length));
+        const details = infoList(info);
+        if (details) inside.append(details);
+        const extra = document.createElement('div');
+        extra.className = 'stia-tools';
+        const original = button('原图', '', openOriginal, 'expand');
+        original.setAttribute('aria-label', '查看原图、保存');
+        original.title = '查看原图、保存';
+        extra.append(original);
+        if (canReference) {
+          extra.append(button('参考重画', '', () => openChooser('reference', {
+            originalId: shown.presetId || producer?.presetId || '',
+            reference: { resultId: shown.resultId },
+          }), 'portrait'));
+        }
+        if (canAdjust) {
+          extra.append(button('调整后重绘', '', () => onAdjustRegenerate(tag, {
+            prompt: actualPrompt,
+            negativePrompt: actualNegativePrompt,
+            provider: shown.provider || attempt?.provider || 'openai',
+            result: shown,
+            attempt,
+          }), 'pencil'));
+        }
+        inside.append(extra);
+        if (studio) inside.append(studio.tools(tag, available, shown, render));
+        drawer.append(summary, inside);
+        footer.append(resultPrompt, drawer);
+        body.append(actions, footer);
+        if (studio?.options.compact) body.classList.add('stia-card__body--compact');
       }
       if (running.length) body.append(backgroundNote(running));
-      body.append(promptDetails(actualPrompt));
       root.append(media, body);
       return;
     }

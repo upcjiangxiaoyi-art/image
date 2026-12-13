@@ -776,28 +776,50 @@
   flex: 1 1 0;
 }
 
-/* 出图后的那排按钮：第一行三个（「重新生成」占四成，「原图」「画廊」各三成），之后两个一行，
-   最后落单的一个占满。用网格排，卡片多宽都是这个样子。 */
+/* 完成卡片的常用操作固定两列，提示词和工具抽屉各自独立。 */
 .stia-actions--result {
   display: grid;
-  grid-template-columns: repeat(10, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
 .stia-actions--result > * {
-  grid-column: span 5;
   min-width: 0;
-}
-
-.stia-actions--result > .stia-card__action-main {
-  grid-column: span 4;
-}
-
-.stia-actions--result > .stia-card__action-side {
-  grid-column: span 3;
   padding-inline: 6px;
 }
 
-/* 占一整行的（卡片排按钮时标上的：落单的最后一个、给「预设」「备用」让出一行的那个）。 */
+.stia-card__body--compact {
+  gap: 4px;
+  padding: 8px;
+}
+
+.stia-card__folds {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+}
+
+.stia-card__folds > details {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.stia-card__folds > details[open] {
+  flex: 0 0 100%;
+}
+
+.stia-card__drawer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 0 4px;
+  border-top: 1px solid var(--stia-line);
+}
+
+.stia-card__drawer-body .stia-tools {
+  margin-top: 0;
+}
+
 .stia-actions--result > .is-wide {
   grid-column: 1 / -1;
 }
@@ -1497,6 +1519,7 @@
   margin: 0;
 }
 
+.stia-card__drawer summary,
 .stia-prompt summary {
   display: inline-flex;
   align-items: center;
@@ -1509,16 +1532,19 @@
   user-select: none;
 }
 
+.stia-card__drawer summary::-webkit-details-marker,
 .stia-prompt summary::-webkit-details-marker {
   display: none;
 }
 
+.stia-card__drawer summary > .stia-icon,
 .stia-prompt summary > .stia-icon {
   width: 14px;
   height: 14px;
   transition: transform .15s ease;
 }
 
+.stia-card__drawer[open] summary > .stia-icon,
 .stia-prompt[open] summary > .stia-icon {
   transform: rotate(90deg);
 }

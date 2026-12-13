@@ -64,7 +64,7 @@ export function createStudio({ api, compat, store, storage, generate, queue, hid
   const settings = el('details', null, 'stia-work stia-preferences');
   settings.append(el('summary', '看图与重画偏好'));
   for (const [key, title] of Object.entries({
-    compact: '精简卡片，收起参数和次要操作', guard: '手动生图或重画前确认', notify: '出图完成时轻提示',
+    compact: '精简卡片，缩小按钮周围的留白', guard: '手动生图或重画前确认', notify: '出图完成时轻提示',
   })) {
     const row = el('label');
     const control = el('input');

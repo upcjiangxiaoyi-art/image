@@ -521,7 +521,12 @@ test('出图后卡片下方显示这张图的预设、画质、模型，尺寸�
   assert.equal(card.root.querySelector('.stia-card__completion-meta').textContent, '历史 1 张1024×1792');
   const body = card.root.querySelector('.stia-card__body');
   const order = [...body.children].map(child => child.className.split(' ')[0]);
-  assert.deepEqual(order.slice(0, 3), ['stia-card__completion', 'stia-card__info', 'stia-actions'], '信息在「已完成」下面、按钮上面');
+  assert.deepEqual(order, ['stia-actions', 'stia-card__folds']);
+  const drawer = body.querySelector('.stia-card__drawer');
+  assert.equal(drawer.open, false);
+  assert.ok(drawer.querySelector('.stia-card__info'));
+  assert.ok(drawer.querySelector('.stia-card__completion'));
+  assert.equal(body.querySelector('.stia-prompt').closest('.stia-card__drawer'), null);
 
   const { qualitySnapshot: _old, ...beforeQualityWasRecorded } = producer;
   state = { ...state, attempts: [beforeQualityWasRecorded] };
@@ -659,10 +664,13 @@ test('同一张卡有好几张图时，在卡片上左右翻看：信息跟着�
     ['IMG'],
     '翻看按钮和用时都不压在图片上',
   );
-  const order = [...card.root.querySelector('.stia-card__body').children].map(child => child.className.split(' ')[0]);
+  const drawer = card.root.querySelector('.stia-card__drawer');
+  assert.equal(drawer.open, false);
+  drawer.open = true;
+  const order = [...drawer.querySelector('.stia-card__drawer-body').children].map(child => child.className.split(' ')[0]);
   assert.deepEqual(
     order.slice(0, 4),
-    ['stia-card__completion', 'stia-card__info', 'stia-card__pager', 'stia-actions'],
+    ['stia-card__completion', 'stia-card__pager', 'stia-card__info', 'stia-tools'],
     '翻看那一行在分隔线下面、按钮上面',
   );
   assert.equal(pagerButton('下一张').disabled, true, '已经是最新那张：「下一张」是灰的');
@@ -670,6 +678,7 @@ test('同一张卡有好几张图时，在卡片上左右翻看：信息跟着�
   const newest = card.root.querySelector('img');
 
   click('上一张');
+  assert.ok(card.root.querySelector('.stia-card__drawer').open);
   assert.equal(shownSrc(), '/user/images/r2.png');
   assert.equal(counter(), '2 / 3');
   assert.equal(history(), '历史 3 张', '右上角还是一共几张');
@@ -772,7 +781,7 @@ test('出图后的「重新生成」可以直接换预设：画这张图的「�
     '画这张图的原渠道第一，然后当前、备用、其他',
   );
   click('算了');
-  assert.deepEqual(buttons(), ['重新生成', '原图', '画廊'], '「算了」收起');
+  assert.deepEqual(buttons(), ['重新生成', '画廊', '原图'], '「算了」收起');
 
   click('重新生成');
   await settle();
@@ -781,7 +790,7 @@ test('出图后的「重新生成」可以直接换预设：画这张图的「�
   assert.equal(generated[0][0], tag);
   assert.equal(generated[0][1], 'manual');
   assert.equal(generated[0][2].preset.id, 'stable', '用选的预设重新生成');
-  assert.deepEqual(buttons(), ['重新生成', '原图', '画廊']);
+  assert.deepEqual(buttons(), ['重新生成', '画廊', '原图']);
 
   presets = [{ id: 'old', name: '老渠道', active: true, backup: false }, { id: 'stable', name: '稳定组', active: false, backup: true }];
   click('重新生成');
@@ -937,18 +946,18 @@ async function presetSwitchSetup(t, { provider = 'openai', withReference = true 
   return context;
 }
 
-test('出图后的卡片上「参考重画」旁边有「换预设」：写着当前预设，点开是所有预设，两个各占一半', async t => {
+test('出图后的「换预设」常驻，原图与参考重画收进抽屉', async t => {
   const { actions, control, select } = await presetSwitchSetup(t);
   assert.deepEqual(
     actions().map(node => node.textContent),
-    ['重新生成', '原图', '画廊', '参考重画', '预设：纯爱二号走十六方纯爱二号稳定组'],
-    '紧跟在「参考重画」后面',
+    ['重新生成', '画廊', '预设：纯爱二号走十六方纯爱二号稳定组'],
+    '紧跟在「画廊」后面',
   );
   /* 2.6.0：按钮前面是画出来的线条图标，不再是 ↻ ⌕ ▦ 这类符号字符；字里不带符号，读屏只读字。 */
-  assert.deepEqual(actions().map(iconOf), ['refresh', 'expand', 'grid', 'portrait', 'sliders']);
+  assert.deepEqual(actions().map(iconOf), ['refresh', 'grid', 'sliders']);
   assert.deepEqual(blankIcons(actions()[0].closest('.stia-card')), [], '用到的图标都画得出来');
   assert.ok(actions().every(node => node.querySelector('.stia-icon').getAttribute('aria-hidden') === 'true'), '图标只是装饰');
-  assert.equal(actions()[1].getAttribute('aria-label'), '查看原图、保存', '「原图」两个字短，完整的意思写在 aria-label 上');
+  assert.equal(control().closest('.stia-card').querySelector('.stia-card__drawer button').getAttribute('aria-label'), '查看原图、保存', '「原图」两个字短，完整的意思写在 aria-label 上');
   assert.equal(control().tagName, 'LABEL', '整块都是选择框的标签：点哪儿都打开系统的选择器');
   assert.ok(control().classList.contains('stia-button'), '样子和别的按钮一样');
   assert.equal(control().querySelector('.stia-card__preset-name').textContent, '预设：纯爱二号');
@@ -958,7 +967,7 @@ test('出图后的卡片上「参考重画」旁边有「换预设」：写着�
   assert.equal(select().value, 'cheap', '选中的是当前预设，不是画这张图的那个');
   assert.equal(select().getAttribute('aria-label'), '切换当前生图预设');
   assert.equal(select().disabled, false);
-  assert.ok(control().parentElement.classList.contains('stia-actions--pairs'), '两个一行：和「参考重画」各占一半');
+  assert.ok(control().parentElement.classList.contains('stia-actions--pairs'), '两列布局');
 });
 
 test('在卡片上换预设：切的时候按钮写「正在切换…」、点不动，切完写上新的；别的卡片跟着变', async t => {
@@ -1035,7 +1044,7 @@ test('只有一个预设、没接上切换、等待生成和正在画的卡片�
   context.choices = { ...context.choices, items: [{ id: 'cheap', name: '纯爱二号' }] };
   card.render();
   assert.equal(control(), null, '只有一个预设没什么可换的');
-  assert.deepEqual(actions().map(node => node.textContent), ['重新生成', '原图', '画廊', '参考重画']);
+  assert.deepEqual(actions().map(node => node.textContent), ['重新生成', '画廊']);
 
   context.choices = null;
   card.render();
@@ -1069,7 +1078,7 @@ test('NovelAI：没有「参考重画」，「换预设」换的是画师串，�
   const { actions, control, select } = await presetSwitchSetup(t, { provider: 'novelai' });
   assert.deepEqual(
     actions().map(node => node.textContent.replace(/走十六方纯爱二号稳定组$/, '')),
-    ['重新生成', '原图', '画廊', '画师串：纯爱二号'],
+    ['重新生成', '画廊', '画师串：纯爱二号'],
   );
   assert.equal(select().getAttribute('aria-label'), '切换当前画师串预设');
   assert.ok(control().parentElement.classList.contains('stia-actions--pairs'));
@@ -1422,7 +1431,7 @@ test('2.10.0 图片淡入：没载好时带 is-arriving（透明），载好或�
   assert.equal(image().classList.contains('is-arriving'), false, '已经载好的不闪一下');
 });
 
-test('2.11.0 卡片上「预设」旁边有「备用」：写着当前备用线路，点开是「不用」加所有预设；和「预设」排一行，「参考重画」自己一行', async t => {
+test('2.11.0 卡片上「预设」旁边有「备用」：写着当前备用线路，点开是「不用」加所有预设；和「预设」排一行，「参考重画」在抽屉里', async t => {
   const context = await presetSwitchSetup(t);
   const { card, actions, settle, dom } = context;
   const backupControl = () => card.root.querySelector('.stia-card__backup');
@@ -1439,7 +1448,7 @@ test('2.11.0 卡片上「预设」旁边有「备用」：写着当前备用线�
   card.render();
   assert.deepEqual(
     actions().map(node => node.textContent.replace(/(不用)?走十六方纯爱二号稳定组$/, '')),
-    ['重新生成', '原图', '画廊', '参考重画', '预设：纯爱二号', '备用：稳定组'],
+    ['重新生成', '画廊', '预设：纯爱二号', '备用：稳定组'],
     '紧跟在「预设」后面',
   );
   assert.equal(backupControl().tagName, 'LABEL', '和「预设」一样，整块都是选择框的标签');
@@ -1450,9 +1459,9 @@ test('2.11.0 卡片上「预设」旁边有「备用」：写着当前备用线�
   assert.equal(backupSelect().getAttribute('aria-label'), '选择备用线路');
   assert.deepEqual([...backupSelect().options].map(option => [option.value, option.textContent]), items.map(item => [item.id, item.name]));
   assert.equal(backupSelect().value, 'stable');
-  /* 排法：「参考重画」占一整行，「预设」「备用」并排。 */
+  /* 排法：「参考重画」在抽屉里，「预设」「备用」并排。 */
   const wide = () => actions().filter(node => node.classList.contains('is-wide')).map(node => node.textContent.slice(0, 4));
-  assert.deepEqual(wide(), ['参考重画']);
+  assert.deepEqual(wide(), []);
 
   /* 选一个：走给的回调，写上新的。 */
   chooseBackup('old');
@@ -1495,7 +1504,7 @@ test('2.11.0 卡片上「预设」旁边有「备用」：写着当前备用线�
     context.backup = backup;
     card.render();
     assert.equal(backupControl(), null);
-    assert.deepEqual(wide(), [], '没有「备用」时「参考重画」和「预设」照旧各占一半');
+    assert.deepEqual(wide(), ['预设：纯'], '没有备用时预设独占一行');
   }
 });
 
@@ -1504,7 +1513,7 @@ test('2.11.0 没有「参考重画」时：「预设」「备用」并排，前�
   context.backup = { available: true, activeId: '', busy: false, items: [{ id: '', name: '不用' }, { id: 'old', name: '走十六方' }, { id: 'cheap', name: '纯爱二号' }] };
   context.card.render();
   const labels = context.actions().map(node => node.textContent.slice(0, 2));
-  assert.deepEqual(labels, ['重新', '原图', '画廊', '预设', '备用']);
+  assert.deepEqual(labels, ['重新', '画廊', '预设', '备用']);
   assert.deepEqual(context.actions().filter(node => node.classList.contains('is-wide')), []);
   /* 没有「备用」：「预设」落单，自己占一整行。 */
   context.backup = null;
@@ -1845,4 +1854,21 @@ test('2.16.0 存酒馆时卡片上写着这回要往酒馆传多少；知道了�
   assert.match(hint(), /这回要传 640 KB$/, '转成 JPEG 以后小了，卡片跟着换');
   show(active({ stage: 'wait', upload: { bytes: 655_360 } }));
   assert.equal(/要传/.test(hint()), false, '不在存酒馆这一步不写');
+});
+
+
+test('常用按钮留在外面，提示词和更多操作独立开合，切换预设不收起', async t => {
+  const { card, choose, settle } = await presetSwitchSetup(t);
+  const drawer = () => card.root.querySelector('.stia-card__drawer');
+  const prompt = () => card.root.querySelector('.stia-prompt');
+  assert.deepEqual([...drawer().querySelectorAll('button')].map(b => b.textContent), ['原图', '参考重画']);
+  prompt().querySelector('summary').click();
+  assert.ok(prompt().open);
+  assert.equal(drawer().open, false);
+  drawer().querySelector('summary').click();
+  choose('stable');
+  await settle();
+  assert.ok(prompt().open && drawer().open);
+  drawer().querySelector('summary').click();
+  assert.ok(prompt().open && !drawer().open);
 });
