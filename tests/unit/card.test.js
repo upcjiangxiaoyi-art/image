@@ -665,19 +665,19 @@ test('同一张卡有好几张图时，在卡片上左右翻看：信息跟着�
   );
   const drawer = card.root.querySelector('.stia-card__drawer');
   assert.equal(drawer.open, false);
-  drawer.open = true;
-  const order = [...drawer.querySelector('.stia-card__drawer-body').children].map(child => child.className.split(' ')[0]);
+  assert.equal(drawer.querySelector('.stia-card__pager'), null);
+  const order = [...card.root.querySelector('.stia-card__body').children].map(child => child.className.split(' ')[0]);
   assert.deepEqual(
     order,
-    ['stia-card__pager', 'stia-tools'],
-    '翻看那一行在分隔线下面、按钮上面',
+    ['stia-card__completion', 'stia-card__info', 'stia-card__pager', 'stia-actions', 'stia-card__folds'],
+    '翻页在基础信息和常用按钮之间，不用展开抽屉',
   );
   assert.equal(pagerButton('下一张').disabled, true, '已经是最新那张：「下一张」是灰的');
   assert.equal(pagerButton('上一张').disabled, false);
   const newest = card.root.querySelector('img');
 
   click('上一张');
-  assert.ok(card.root.querySelector('.stia-card__drawer').open);
+  assert.equal(card.root.querySelector('.stia-card__drawer').open, false);
   assert.equal(shownSrc(), '/user/images/r2.png');
   assert.equal(counter(), '2 / 3');
   assert.equal(history(), '历史 3 张', '右上角还是一共几张');

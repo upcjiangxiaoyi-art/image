@@ -1002,6 +1002,7 @@ export function createCard({
       if (choosing) {
         body.append(chooser.mode === 'reference' ? referenceChooser() : rerollChooser(attempt), resultPrompt);
       } else {
+        if (available.length > 1) body.append(pager(shownIndex, available.length));
         actions.className = 'stia-actions stia-actions--result stia-actions--pairs';
         actions.append(
           button('重新生成', 'stia-card__action-main', () => openChooser('regenerate', {
@@ -1024,7 +1025,6 @@ export function createCard({
         summary.append(icon('chevron-right'), label);
         const inside = document.createElement('div');
         inside.className = 'stia-card__drawer-body';
-        if (available.length > 1) inside.append(pager(shownIndex, available.length));
         const extra = document.createElement('div');
         extra.className = 'stia-tools';
         const original = button('原图', '', openOriginal, 'expand');
