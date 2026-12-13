@@ -521,11 +521,10 @@ test('出图后卡片下方显示这张图的预设、画质、模型，尺寸�
   assert.equal(card.root.querySelector('.stia-card__completion-meta').textContent, '历史 1 张1024×1792');
   const body = card.root.querySelector('.stia-card__body');
   const order = [...body.children].map(child => child.className.split(' ')[0]);
-  assert.deepEqual(order, ['stia-actions', 'stia-card__folds']);
+  assert.deepEqual(order, ['stia-card__completion', 'stia-card__info', 'stia-actions', 'stia-card__folds']);
   const drawer = body.querySelector('.stia-card__drawer');
   assert.equal(drawer.open, false);
-  assert.ok(drawer.querySelector('.stia-card__info'));
-  assert.ok(drawer.querySelector('.stia-card__completion'));
+  assert.equal(drawer.querySelector('.stia-card__info, .stia-card__completion'), null);
   assert.equal(body.querySelector('.stia-prompt').closest('.stia-card__drawer'), null);
 
   const { qualitySnapshot: _old, ...beforeQualityWasRecorded } = producer;
@@ -669,8 +668,8 @@ test('同一张卡有好几张图时，在卡片上左右翻看：信息跟着�
   drawer.open = true;
   const order = [...drawer.querySelector('.stia-card__drawer-body').children].map(child => child.className.split(' ')[0]);
   assert.deepEqual(
-    order.slice(0, 4),
-    ['stia-card__completion', 'stia-card__pager', 'stia-card__info', 'stia-tools'],
+    order,
+    ['stia-card__pager', 'stia-tools'],
     '翻看那一行在分隔线下面、按钮上面',
   );
   assert.equal(pagerButton('下一张').disabled, true, '已经是最新那张：「下一张」是灰的');
@@ -775,6 +774,7 @@ test('出图后的「重新生成」可以直接换预设：画这张图的「�
   click('重新生成');
   await settle();
   assert.match(card.root.textContent, /用哪个预设重新生成？/);
+  assert.ok(card.root.querySelector('.stia-card__body > .stia-card__completion'), '选择重画线路时仍可核对原图信息');
   assert.deepEqual(
     buttons(),
     ['老渠道（原渠道）（没填 Key）', '纯爱二号（当前）', '稳定组（备用）', '别的组', '算了'],

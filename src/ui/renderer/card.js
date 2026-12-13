@@ -991,6 +991,10 @@ export function createCard({
         meta.append(sizeNote);
       }
       completion.append(status, meta);
+      body.append(completion);
+      const details = infoList(info);
+      if (details) body.append(details);
+
       const actions = document.createElement('div');
       const choosing = chooser?.mode === 'regenerate' || chooser?.mode === 'reference';
       resultPrompt = promptDetails(actualPrompt);
@@ -1020,10 +1024,7 @@ export function createCard({
         summary.append(icon('chevron-right'), label);
         const inside = document.createElement('div');
         inside.className = 'stia-card__drawer-body';
-        inside.append(completion);
         if (available.length > 1) inside.append(pager(shownIndex, available.length));
-        const details = infoList(info);
-        if (details) inside.append(details);
         const extra = document.createElement('div');
         extra.className = 'stia-tools';
         const original = button('原图', '', openOriginal, 'expand');
