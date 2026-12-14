@@ -330,7 +330,15 @@ export function createStudio({ api, compat, store, storage, generate, queue, hid
     }, true));
   }
 
-  function tools(tag, list, shown, render) {
+  function tools(tag, list, shown, render, { generating = false } = {}) {
+    function prepareAction(label, image) {
+      const control = action(label, () => prepare(tag, image));
+      if (generating) {
+        control.disabled = true;
+        control.title = '等当前图片生成完再使用';
+      }
+      return control;
+    }
     const row = el('div', null, 'stia-tools');
     if (shown) {
       row.append(action(shown.favorite ? '已收藏' : '收藏', () => favorite(shown)));
@@ -342,10 +350,10 @@ export function createStudio({ api, compat, store, storage, generate, queue, hid
         if (!pinned) globalThis.toastr?.info?.('已设为封面并收藏，取消封面会保留收藏');
       }));
       if (list.length > 1) row.append(action('双图对比', () => compare(list, shown)));
-      if (api.mode() === 'direct') row.append(action('复用配方', () => prepare(tag, shown)));
+      if (api.mode() === 'direct') row.append(prepareAction('复用配方', shown));
     }
     if (api.mode() === 'direct' && store.state.settings.generationProvider !== 'novelai') {
-      row.append(action('选参考图', () => prepare(tag)));
+      row.append(prepareAction('选参考图'));
     }
     return row;
   }

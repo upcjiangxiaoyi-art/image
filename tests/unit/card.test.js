@@ -335,12 +335,13 @@ test('生成中可以「再画一张」：选预设（当前的排前面、没�
   });
   card.render();
   document.body.append(card.root);
-  const buttons = () => [...card.root.querySelectorAll('button')].map(button => button.textContent);
+  const progressButtons = () => [...card.root.querySelectorAll('.stia-actions--fill button, .stia-card__body > button')];
+  const buttons = () => progressButtons().map(button => button.textContent);
   const click = label => [...card.root.querySelectorAll('button')].find(button => button.textContent === label).click();
   const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 
   assert.deepEqual(buttons(), ['再画一张', '取消']);
-  assert.deepEqual([...card.root.querySelectorAll('button')].map(iconOf), ['refresh', 'close']);
+  assert.deepEqual(progressButtons().map(iconOf), ['refresh', 'close']);
   assert.equal(iconOf(card.root.querySelector('.stia-card__status')), 'spinner', '正在画：一个转着的圈');
   assert.ok(card.root.querySelector('.stia-card__status .stia-icon').classList.contains('is-spinning'));
   assert.deepEqual(blankIcons(card.root), []);
@@ -351,8 +352,9 @@ test('生成中可以「再画一张」：选预设（当前的排前面、没�
   click('算了');
   assert.deepEqual(buttons(), ['再画一张', '取消'], '「算了」收起');
 
-  click('再画一张');
+  click('重新生成');
   await settle();
+  assert.equal(rerolls.length, 0, '等用户确认预设才并行');
   click('快速组');
   assert.equal(rerolls.length, 1);
   assert.equal(rerolls[0][0], tag);
@@ -379,13 +381,14 @@ test('生成中可以「再画一张」：选预设（当前的排前面、没�
 
   state = { tag: {}, attempts: [{ attemptId: 'quick', status: 'failed', errorMessage: 'x' }, state.attempts[1]], results: [] };
   card.render();
-  assert.equal(buttons().includes('删除'), false, '后台还在画时不给删除');
+  assert.doesNotMatch(card.root.textContent, /删除/, '后台还在画时不给删除');
 
   settings = { generationProvider: 'novelai' };
   state = { attempts: [{ attemptId: 'nai', status: 'generating', requestMode: 'manual' }], results: [] };
   card.render();
-  click('再画一张');
+  click('重新生成');
   await settle();
+  assert.equal(rerolls.length, 1);
   assert.deepEqual(buttons(), ['确定再画一张', '算了'], 'NovelAI 没有 API 预设可选，确认一下就画');
   click('确定再画一张');
   assert.deepEqual(rerolls.at(-1).slice(1), ['nai', undefined]);
@@ -608,7 +611,7 @@ test('失败的卡片上「换备用线路」：设了备用线路、这次用�
   card.render();
   [...card.root.querySelectorAll('button')].find(button => button.textContent === '再画一张').click();
   await new Promise(resolve => setTimeout(resolve, 0));
-  assert.deepEqual(buttons(), ['便宜组（当前）', '稳定组（备用）', '别的组', '算了'], '当前的第一，备用的第二');
+  assert.deepEqual([...card.root.querySelectorAll('.stia-card__reroll button')].map(node => node.textContent), ['便宜组（当前）', '稳定组（备用）', '别的组', '算了'], '当前的第一，备用的第二');
 });
 
 test('同一张卡有好几张图时，在卡片上左右翻看：信息跟着看的那张，来回切不重新加载；有新图画好回到新图', async t => {
@@ -1047,7 +1050,32 @@ test('设置面板正忙着（正在保存、正在切）：卡片上的「换�
   assert.equal(context.control().querySelector('.stia-card__preset-name').textContent, '预设：纯爱二号');
 });
 
-test('只有一个预设、没接上切换、等待生成和正在画的卡片：不显示「换预设」', async t => {
+test('生成时翻历史图仍显示本次提示词，出图后回到新图并保留抽屉开合', async t => {
+  const { card, state } = await presetSwitchSetup(t);
+  const find = selector => card.root.querySelector(selector);
+  state.results.unshift({ resultId: 'old', status: 'available', prompt: 'old prompt' });
+  state.attempts.unshift({ attemptId: 'next', status: 'generating', promptSnapshot: 'new prompt' });
+  card.render();
+  assert.ok(find('.stia-card__shimmer'));
+  assert.equal(find('.stia-card__completion'), null);
+  find('.stia-prompt').open = true;
+  find('.stia-card__drawer').open = true;
+  find('.is-prev').click();
+  assert.equal(find('img').alt, 'old prompt');
+  assert.equal(find('.stia-prompt pre').textContent, 'new prompt');
+  assert.equal(find('.stia-card__pager-count').textContent, '1 / 2');
+  state.attempts[0].status = 'succeeded';
+  state.tag.latestResultId = 'new';
+  state.results.push({ resultId: 'new', attemptId: 'next', status: 'available', prompt: 'new prompt' });
+  card.render();
+  assert.equal(find('img').alt, 'new prompt');
+  assert.equal(find('.stia-card__pager-count').textContent, '3 / 3');
+  assert.ok(find('.stia-prompt').open && find('.stia-card__drawer').open);
+  assert.ok(find('.stia-card__completion'));
+  assert.equal(find('.stia-card__elapsed'), null);
+});
+
+test('只有一个预设、没接上切换、等待生成时不显示「换预设」，正在画时可换', async t => {
   const context = await presetSwitchSetup(t);
   const { card, control, actions } = context;
   context.choices = { ...context.choices, items: [{ id: 'cheap', name: '纯爱二号' }] };
@@ -1065,7 +1093,10 @@ test('只有一个预设、没接上切换、等待生成和正在画的卡片�
   assert.equal(control(), null, '等待生成的卡片上没有');
   context.state = { tag: {}, attempts: [{ attemptId: 'a3', status: 'generating', provider: 'openai' }], results: [] };
   card.render();
-  assert.equal(control(), null, '正在画的卡片上没有');
+  assert.ok(control());
+  context.choose('old');
+  await context.settle();
+  assert.deepEqual(context.switched, ['old']);
 
   const plain = createCard({
     tag: context.tag,
@@ -1530,7 +1561,7 @@ test('2.11.0 没有「参考重画」时：「预设」「备用」并排，前�
   assert.deepEqual(context.actions().filter(node => node.classList.contains('is-wide')).map(node => node.textContent.slice(0, 2)), ['预设']);
 });
 
-test('2.11.0 失败的卡片上也有「备用」，跟在「预设」后面；没出过图、正在画的卡片上没有', async t => {
+test('2.11.0 失败的卡片上也有「备用」，跟在「预设」后面；等待生成时隐藏，正在画时可用', async t => {
   const context = await presetSwitchSetup(t);
   const { card } = context;
   const items = [{ id: '', name: '不用' }, { id: 'old', name: '走十六方' }, { id: 'cheap', name: '纯爱二号' }, { id: 'stable', name: '稳定组' }];
@@ -1541,14 +1572,12 @@ test('2.11.0 失败的卡片上也有「备用」，跟在「预设」后面；�
   assert.deepEqual(labels(), ['重试', '预设：纯爱二号', '备用：不用']);
   assert.ok(card.root.querySelector('.stia-card__backup'));
 
-  for (const state of [
-    { tag: {}, attempts: [], results: [] },
-    { tag: {}, attempts: [{ attemptId: 'g1', status: 'generating', provider: 'openai', createdAt: new Date().toISOString() }], results: [] },
-  ]) {
-    context.state = state;
-    card.render();
-    assert.equal(card.root.querySelector('.stia-card__backup'), null);
-  }
+  context.state = { tag: {}, attempts: [], results: [] };
+  card.render();
+  assert.equal(card.root.querySelector('.stia-card__backup'), null);
+  context.state = { tag: {}, attempts: [{ attemptId: 'g1', status: 'generating', provider: 'openai' }], results: [] };
+  card.render();
+  assert.ok(card.root.querySelector('.stia-card__backup'));
 });
 
 test('2.12.0 正在画的卡片上有四步条：发请求、等线路、收图、存酒馆，标出走到哪一步并说明；失败的卡片写明断在哪一步、这一步等了多久', async t => {

@@ -111,12 +111,12 @@ function iconButton(label, className, handler, iconName) {
   return element;
 }
 
-function promptDetails(prompt) {
+function promptDetails(prompt, label = '查看提示词') {
   const details = document.createElement('details');
   details.className = 'stia-prompt';
   const summary = document.createElement('summary');
   const summaryText = document.createElement('span');
-  summaryText.textContent = '查看提示词';
+  summaryText.textContent = label;
   summary.append(icon('chevron-right'), summaryText);
   const text = document.createElement('pre');
   text.textContent = prompt;
@@ -843,14 +843,17 @@ export function createCard({
       && settings.executionMode !== 'server'
       && settings.generationProvider !== 'novelai'
       && (shown?.provider || attempt?.provider || 'openai') !== 'novelai';
-    /* 「换预设」：出了图的卡片和失败（含被中断、已取消）的卡片上有；可选的不止一个才有意义。 */
+    const isAutoQueue = attempt?.status === 'queued' && attempt.requestMode === 'auto';
+    const generating = ACTIVE_STATUSES.has(attempt?.status) && !isAutoQueue;
+    const panelPrompt = generating ? (attempt.promptSnapshot || attempt.resolvedPrompt || tag.prompt) : actualPrompt;
     const failed = !shown && ['failed', 'interrupted', 'cancelled'].includes(attempt?.status);
-    const choices = (shown || failed) && typeof getPresetChoices === 'function' && typeof onSwitchPreset === 'function'
+    const showPresets = generating || shown || failed;
+    const choices = showPresets && typeof getPresetChoices === 'function' && typeof onSwitchPreset === 'function'
       ? getPresetChoices()
       : null;
     const canSwitch = Array.isArray(choices?.items) && choices.items.length > 1;
-    /* 「备用」：同样只在出了图和失败的卡片上；这会儿用得了备用线路、除了「不用」还有不止一个预设可挑才有意义。 */
-    const backup = (shown || failed) && typeof getBackupChoices === 'function' && typeof onSwitchBackup === 'function'
+    /* 「备用」：这会儿用得了备用线路、除了「不用」还有不止一个预设可挑才有意义。 */
+    const backup = showPresets && typeof getBackupChoices === 'function' && typeof onSwitchBackup === 'function'
       ? getBackupChoices()
       : null;
     const canBackup = backup?.available === true
@@ -866,7 +869,7 @@ export function createCard({
       attempt?.attemptId, attempt?.status, attempt?.requestMode, attempt?.statusMessage,
       attempt?.model, attempt?.provider, attempt?.errorMessage, attempt?.remoteImages, attempt?.stage, attempt?.upload?.bytes, size,
       pinned, studio?.options.compact, shown?.favorite, shown?.resultId, shown?.provider, src, available.map(result => result.resultId), shownIndex,
-      Boolean(state.tag?.resultIds?.length), actualPrompt, actualNegativePrompt, canAdjust, ratioLabel,
+      Boolean(state.tag?.resultIds?.length), actualPrompt, generating && panelPrompt, actualNegativePrompt, canAdjust, ratioLabel,
       running.map(item => item.attemptId),
       chooser && [chooser.mode, chooser.attemptId, chooser.presets, chooser.reference?.path || chooser.reference?.resultId, chooser.uploading, chooser.error],
       duration, info, imageSize, canUseBackup, canReference,
@@ -892,10 +895,119 @@ export function createCard({
     root.replaceChildren();
     root.className = 'stia-card';
 
+    if (shown) navigation = { ids: available.map(result => result.resultId), index: shownIndex };
+    function openOriginal() {
+      const options = originalOptions(shown.resultId);
+      if (options) openImageViewer(options);
+    }
+
+    function resultMedia() {
+      const media = document.createElement('div');
+      media.className = 'stia-card__media';
+      const sources = available.map(result => api.fileUrl(result.resultId));
+      const nearby = sources.slice(Math.max(0, shownIndex - 1), shownIndex + 2);
+      for (const key of imageCache.keys()) {
+        if (sources.length <= 3 ? !sources.includes(key) : !nearby.includes(key)) imageCache.delete(key);
+      }
+      const image = imageFor(src);
+      if (preloadOthers) nearby.forEach(source => imageFor(source, { eager: true }));
+      image.alt = actualPrompt.slice(0, 120);
+      openCurrentImage = openOriginal;
+      /* 图片上不压任何东西：用时在「已完成」旁边，尺寸在「历史 N 张」旁边，翻看在分隔线下面。 */
+      media.append(image);
+      return media;
+    }
+
+    function askReroll() {
+      openChooser('reroll', { attemptId: attempt.attemptId });
+    }
+
+    function redrawButton(...args) {
+      const control = button(...args);
+      if (generating) {
+        control.disabled = true;
+        control.title = '等当前图片生成完再使用';
+      }
+      return control;
+    }
+
+    function appendPanel(body) {
+      const actions = document.createElement('div');
+      const choosing = chooser?.mode === 'regenerate' || chooser?.mode === 'reference';
+      resultPrompt = promptDetails(panelPrompt, generating && shown ? '查看提示词（生成中）' : undefined);
+      resultPrompt.open = promptOpen;
+      if (choosing) {
+        body.append(chooser.mode === 'reference' ? referenceChooser() : rerollChooser(attempt), resultPrompt);
+      } else {
+        if (available.length > 1) body.append(pager(shownIndex, available.length));
+        actions.className = 'stia-actions stia-actions--result stia-actions--pairs';
+        // 前台还在画时，两个入口共用并行确认，不能走会忽略重复请求的普通生成。
+        const regenerate = button('重新生成', 'stia-card__action-main', generating
+          ? askReroll
+          : () => openChooser('regenerate', { originalId: shown.presetId || producer?.presetId || '' }), 'refresh');
+        regenerate.disabled = generating && typeof onReroll !== 'function';
+        actions.append(
+          regenerate,
+          button('画廊', 'stia-card__action-side', () => onOpenGallery(tag.tagId), 'grid'),
+        );
+        if (canSwitch) actions.append(presetSwitch(choices));
+        if (canBackup) actions.append(backupSwitch(backup));
+        if (actions.children.length === 3) actions.children[2].classList.add('is-wide');
+
+        const footer = document.createElement('div');
+        footer.className = 'stia-card__folds';
+        drawer = document.createElement('details');
+        drawer.className = 'stia-card__drawer';
+        drawer.open = drawerOpen;
+        const summary = document.createElement('summary');
+        const label = document.createElement('span');
+        label.textContent = '更多操作';
+        summary.append(icon('chevron-right'), label);
+        const inside = document.createElement('div');
+        inside.className = 'stia-card__drawer-body';
+        if (info?.references) {
+          const note = info.fidelityRejected ? '（这条线路不认高保真）' : '';
+          inside.append(infoRows([['参考图', `带了 ${info.references} 张${note}`, 'is-wide']]));
+        }
+        const extra = document.createElement('div');
+        extra.className = 'stia-tools';
+        if (shown) {
+          const original = button('原图', '', openOriginal, 'expand');
+          original.setAttribute('aria-label', '查看原图、保存');
+          original.title = '查看原图、保存';
+          extra.append(original);
+        }
+        if (canReference) {
+          extra.append(redrawButton('参考重画', '', () => openChooser('reference', {
+            originalId: shown.presetId || producer?.presetId || '',
+            reference: { resultId: shown.resultId },
+          }), 'portrait'));
+        }
+        if (canAdjust) {
+          extra.append(redrawButton('调整后重绘', '', () => onAdjustRegenerate(tag, {
+            prompt: actualPrompt,
+            negativePrompt: actualNegativePrompt,
+            provider: shown?.provider || attempt?.provider || 'openai',
+            result: shown,
+            attempt,
+          }), 'pencil'));
+        }
+        if (extra.children.length) inside.append(extra);
+        const tools = studio?.tools(tag, available, shown, render, { generating });
+        if (tools?.children.length) inside.append(tools);
+        footer.append(resultPrompt);
+        if (inside.children.length) {
+          drawer.append(summary, inside);
+          footer.append(drawer);
+        }
+        body.append(actions, footer);
+        if (studio?.options.compact) body.classList.add('stia-card__body--compact');
+      }
+    }
+
     if (attempt && ACTIVE_STATUSES.has(attempt.status)) {
       const body = document.createElement('div');
       body.className = 'stia-card__body';
-      const isAutoQueue = attempt.status === 'queued' && attempt.requestMode === 'auto';
       const isRegenerating = Boolean(latest) && !isAutoQueue;
       root.classList.add(isAutoQueue ? 'stia-card--queued' : 'stia-card--generating');
       const heading = statusHeading(
@@ -913,9 +1025,14 @@ export function createCard({
         heading.append(timer(elapsedSince(attempt)));
         const progress = stageSteps(attempt);
         if (progress) body.append(progress);
-        const shimmer = document.createElement('div');
-        shimmer.className = 'stia-card__shimmer';
-        body.append(shimmer);
+        // 仅在主动翻看时加载历史图，首次等待仍用原来的占位。
+        if (shown && viewingId === shown.resultId) {
+          body.append(resultMedia());
+        } else {
+          const shimmer = document.createElement('div');
+          shimmer.className = 'stia-card__shimmer';
+          body.append(shimmer);
+        }
       }
       const canReroll = !isAutoQueue && typeof onReroll === 'function';
       if (canReroll && chooser?.mode === 'reroll') {
@@ -924,7 +1041,7 @@ export function createCard({
         const actions = document.createElement('div');
         actions.className = 'stia-actions stia-actions--fill';
         actions.append(
-          button('再画一张', '', () => openChooser('reroll', { attemptId: attempt.attemptId }), 'refresh'),
+          button('再画一张', '', askReroll, 'refresh'),
           button('取消', 'stia-button--ghost', () => onCancel(attempt.attemptId), 'close'),
         );
         body.append(actions);
@@ -936,6 +1053,7 @@ export function createCard({
           'close',
         ));
       }
+      if (generating) appendPanel(body);
       if (running.length) body.append(backgroundNote(running));
       root.append(body);
       return;
@@ -943,24 +1061,7 @@ export function createCard({
 
     if (shown) {
       root.classList.add('stia-card--succeeded');
-      const media = document.createElement('div');
-      media.className = 'stia-card__media';
-      const sources = available.map(result => api.fileUrl(result.resultId));
-      const nearby = sources.slice(Math.max(0, shownIndex - 1), shownIndex + 2);
-      for (const key of imageCache.keys()) {
-        if (sources.length <= 3 ? !sources.includes(key) : !nearby.includes(key)) imageCache.delete(key);
-      }
-      const image = imageFor(src);
-      if (preloadOthers) nearby.forEach(source => imageFor(source, { eager: true }));
-      image.alt = actualPrompt.slice(0, 120);
-      const openOriginal = () => {
-        const options = originalOptions(shown.resultId);
-        if (options) openImageViewer(options);
-      };
-      openCurrentImage = openOriginal;
-      /* 图片上不压任何东西：用时在「已完成」旁边，尺寸在「历史 N 张」旁边，翻看在分隔线下面。 */
-      media.append(image);
-      navigation = { ids: available.map(result => result.resultId), index: shownIndex };
+      const media = resultMedia();
       const body = document.createElement('div');
       body.className = 'stia-card__body';
       const completion = document.createElement('div');
@@ -997,68 +1098,7 @@ export function createCard({
       const details = infoList(info);
       if (details) body.append(details);
 
-      const actions = document.createElement('div');
-      const choosing = chooser?.mode === 'regenerate' || chooser?.mode === 'reference';
-      resultPrompt = promptDetails(actualPrompt);
-      resultPrompt.open = promptOpen;
-      if (choosing) {
-        body.append(chooser.mode === 'reference' ? referenceChooser() : rerollChooser(attempt), resultPrompt);
-      } else {
-        if (available.length > 1) body.append(pager(shownIndex, available.length));
-        actions.className = 'stia-actions stia-actions--result stia-actions--pairs';
-        actions.append(
-          button('重新生成', 'stia-card__action-main', () => openChooser('regenerate', {
-            originalId: shown.presetId || producer?.presetId || '',
-          }), 'refresh'),
-          button('画廊', 'stia-card__action-side', () => onOpenGallery(tag.tagId), 'grid'),
-        );
-        if (canSwitch) actions.append(presetSwitch(choices));
-        if (canBackup) actions.append(backupSwitch(backup));
-        if (actions.children.length === 3) actions.children[2].classList.add('is-wide');
-
-        const footer = document.createElement('div');
-        footer.className = 'stia-card__folds';
-        drawer = document.createElement('details');
-        drawer.className = 'stia-card__drawer';
-        drawer.open = drawerOpen;
-        const summary = document.createElement('summary');
-        const label = document.createElement('span');
-        label.textContent = '更多操作';
-        summary.append(icon('chevron-right'), label);
-        const inside = document.createElement('div');
-        inside.className = 'stia-card__drawer-body';
-        if (info.references) {
-          const note = info.fidelityRejected ? '（这条线路不认高保真）' : '';
-          inside.append(infoRows([['参考图', `带了 ${info.references} 张${note}`, 'is-wide']]));
-        }
-        const extra = document.createElement('div');
-        extra.className = 'stia-tools';
-        const original = button('原图', '', openOriginal, 'expand');
-        original.setAttribute('aria-label', '查看原图、保存');
-        original.title = '查看原图、保存';
-        extra.append(original);
-        if (canReference) {
-          extra.append(button('参考重画', '', () => openChooser('reference', {
-            originalId: shown.presetId || producer?.presetId || '',
-            reference: { resultId: shown.resultId },
-          }), 'portrait'));
-        }
-        if (canAdjust) {
-          extra.append(button('调整后重绘', '', () => onAdjustRegenerate(tag, {
-            prompt: actualPrompt,
-            negativePrompt: actualNegativePrompt,
-            provider: shown.provider || attempt?.provider || 'openai',
-            result: shown,
-            attempt,
-          }), 'pencil'));
-        }
-        inside.append(extra);
-        if (studio) inside.append(studio.tools(tag, available, shown, render));
-        drawer.append(summary, inside);
-        footer.append(resultPrompt, drawer);
-        body.append(actions, footer);
-        if (studio?.options.compact) body.classList.add('stia-card__body--compact');
-      }
+      appendPanel(body);
       if (running.length) body.append(backgroundNote(running));
       root.append(media, body);
       return;
